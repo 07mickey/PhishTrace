@@ -1,0 +1,16 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "manifest_schema_version": "1.0",
+  "dataset_name": "",
+  "dataset_version": "",
+  "source_name": "",
+  "source_url": "",
+  "license_or_reuse_status": "",
+  "retrieval_date": "",
+  "record_count": null,
+  "file_checksum": null,
+  "checksum_algorithm": "sha256",
+  "schema_version": "1.0",
+  "normalization_version": "1.0",
+  "known_limitations": []
+}

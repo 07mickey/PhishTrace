@@ -15,6 +15,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 import json
 import logging
+import math
 import os
 from pathlib import Path
 import subprocess
@@ -26,6 +27,17 @@ logger = logging.getLogger(__name__)
 DEFAULT_SCHEMA_VERSION = "1.0"
 DEFAULT_TIMEOUT_SECONDS = 1.5
 DEFAULT_ENGINE_PATH = "engine/bin/phishtrace_engine"
+
+TRIE_ALLOWED_CATEGORIES = {
+    "brand_name",
+    "credential_action",
+    "urgency_keyword",
+    "security_token",
+    "generic",
+}
+TRIE_MATCHED_IN_TARGETS = {"hostname", "path", "query"}
+HASH_TARGET_TYPES = {"url_exact", "domain_exact", None}
+HASH_DATASET_CATEGORIES = {"known_phishing", "known_benign", None}
 
 
 class DSAEngineBridgeError(Exception):
@@ -103,12 +115,12 @@ def resolve_engine_path(configured_path: str | Path | None = None) -> Path:
     2. PHISHTRACE_ENGINE_PATH environment variable (if set).
     3. Default relative path: engine/bin/phishtrace_engine.
     """
-    if configured_path:
+    if configured_path and str(configured_path).strip():
         return Path(configured_path).resolve()
 
     env_path = os.getenv("PHISHTRACE_ENGINE_PATH")
-    if env_path:
-        return Path(env_path).resolve()
+    if env_path and env_path.strip():
+        return Path(env_path.strip()).resolve()
 
     # Search common project locations
     module_dir = Path(__file__).resolve().parent
@@ -138,6 +150,19 @@ def build_engine_request(
     if not isinstance(url, str) or not url.strip():
         raise DSAEngineSchemaError("URL must be a non-empty string.")
 
+    if request_id is not None and not isinstance(request_id, str):
+        raise DSAEngineSchemaError("request_id must be a string or null.")
+
+    if timeout_seconds is None:
+        timeout_seconds = DEFAULT_TIMEOUT_SECONDS
+    if (
+        isinstance(timeout_seconds, bool)
+        or not isinstance(timeout_seconds, (int, float))
+        or not math.isfinite(timeout_seconds)
+        or timeout_seconds <= 0
+    ):
+        raise DSAEngineSchemaError("timeout_seconds must be a positive finite number.")
+
     if hostname is None or path is None or query is None:
         parts = urlsplit(url)
         extracted_host = parts.hostname or ""
@@ -164,6 +189,217 @@ def build_engine_request(
     }
 
 
+def _validate_engine_metadata(metadata: Any) -> None:
+    if not isinstance(metadata, dict):
+        raise DSAEngineSchemaError("Engine response must include 'engine_metadata' object.")
+
+    for req_key in ("name", "version", "build", "execution_time_ms"):
+        if req_key not in metadata:
+            raise DSAEngineSchemaError(f"engine_metadata missing required field: {req_key!r}.")
+
+    if not isinstance(metadata["name"], str):
+        raise DSAEngineSchemaError("engine_metadata.name must be a string.")
+    if not isinstance(metadata["version"], str):
+        raise DSAEngineSchemaError("engine_metadata.version must be a string.")
+    if not isinstance(metadata["build"], str):
+        raise DSAEngineSchemaError("engine_metadata.build must be a string.")
+
+    exec_time = metadata["execution_time_ms"]
+    if (
+        isinstance(exec_time, bool)
+        or not isinstance(exec_time, (int, float))
+        or not math.isfinite(exec_time)
+        or exec_time < 0
+    ):
+        raise DSAEngineSchemaError(
+            "engine_metadata.execution_time_ms must be a non-negative finite number."
+        )
+
+
+def _validate_trie_matches(trie_matches: Any) -> None:
+    if not isinstance(trie_matches, list):
+        raise DSAEngineSchemaError("'evidence.trie_matches' must be an array.")
+
+    for item in trie_matches:
+        if not isinstance(item, dict):
+            raise DSAEngineSchemaError("Each item in 'trie_matches' must be an object.")
+        for field_name in ("pattern", "category", "matched_in", "start_index", "length"):
+            if field_name not in item:
+                raise DSAEngineSchemaError(f"Item in 'trie_matches' missing field: {field_name!r}.")
+
+        if not isinstance(item["pattern"], str):
+            raise DSAEngineSchemaError("Item in 'trie_matches' pattern must be a string.")
+
+        category = item["category"]
+        if not isinstance(category, str) or category not in TRIE_ALLOWED_CATEGORIES:
+            raise DSAEngineSchemaError(
+                f"Invalid 'category' in 'trie_matches': {category!r}. "
+                f"Must be one of {sorted(TRIE_ALLOWED_CATEGORIES)}."
+            )
+
+        matched_in = item["matched_in"]
+        if not isinstance(matched_in, str) or matched_in not in TRIE_MATCHED_IN_TARGETS:
+            raise DSAEngineSchemaError(
+                f"Invalid 'matched_in' target: {matched_in!r}. "
+                f"Must be one of {sorted(TRIE_MATCHED_IN_TARGETS)}."
+            )
+
+        start_index = item["start_index"]
+        if (
+            isinstance(start_index, bool)
+            or not isinstance(start_index, int)
+            or start_index < 0
+        ):
+            raise DSAEngineSchemaError(
+                "Item in 'trie_matches' start_index must be a non-negative integer."
+            )
+
+        length = item["length"]
+        if (
+            isinstance(length, bool)
+            or not isinstance(length, int)
+            or length < 1
+        ):
+            raise DSAEngineSchemaError(
+                "Item in 'trie_matches' length must be a positive integer."
+            )
+
+
+def _validate_hash_table_lookup(hash_lookup: Any) -> None:
+    if not isinstance(hash_lookup, dict):
+        raise DSAEngineSchemaError("'evidence.hash_table_lookup' must be an object.")
+
+    for field_name in ("matched", "target_type", "dataset_category"):
+        if field_name not in hash_lookup:
+            raise DSAEngineSchemaError(f"'hash_table_lookup' missing field: {field_name!r}.")
+
+    matched = hash_lookup.get("matched")
+    if not isinstance(matched, bool):
+        raise DSAEngineSchemaError("'hash_table_lookup.matched' must be a boolean.")
+
+    target_type = hash_lookup.get("target_type")
+    if target_type not in HASH_TARGET_TYPES:
+        raise DSAEngineSchemaError(
+            f"Invalid 'target_type' in 'hash_table_lookup': {target_type!r}."
+        )
+
+    dataset_category = hash_lookup.get("dataset_category")
+    if dataset_category not in HASH_DATASET_CATEGORIES:
+        raise DSAEngineSchemaError(
+            f"Invalid 'dataset_category' in 'hash_table_lookup': {dataset_category!r}."
+        )
+
+    matched_key = hash_lookup.get("matched_key")
+    if matched_key is not None and not isinstance(matched_key, str):
+        raise DSAEngineSchemaError("'hash_table_lookup.matched_key' must be a string or null.")
+
+    # Consistency checks
+    if not matched:
+        if target_type is not None:
+            raise DSAEngineSchemaError(
+                "Inconsistent 'hash_table_lookup': target_type must be null when matched is false."
+            )
+        if dataset_category is not None:
+            raise DSAEngineSchemaError(
+                "Inconsistent 'hash_table_lookup': dataset_category must be null when matched is false."
+            )
+        if matched_key is not None:
+            raise DSAEngineSchemaError(
+                "Inconsistent 'hash_table_lookup': matched_key must be null when matched is false."
+            )
+    else:
+        if target_type is None:
+            raise DSAEngineSchemaError(
+                "Inconsistent 'hash_table_lookup': target_type cannot be null when matched is true."
+            )
+        if dataset_category is None:
+            raise DSAEngineSchemaError(
+                "Inconsistent 'hash_table_lookup': dataset_category cannot be null when matched is true."
+            )
+
+
+def _validate_levenshtein_analysis(lev_analysis: Any) -> None:
+    if not isinstance(lev_analysis, dict):
+        raise DSAEngineSchemaError("'evidence.levenshtein_analysis' must be an object.")
+
+    for field_name in (
+        "analyzed_domain",
+        "closest_candidate",
+        "edit_distance",
+        "similarity_ratio",
+        "threshold_used",
+        "is_typosquat_candidate",
+    ):
+        if field_name not in lev_analysis:
+            raise DSAEngineSchemaError(f"'levenshtein_analysis' missing field: {field_name!r}.")
+
+    analyzed_domain = lev_analysis.get("analyzed_domain")
+    if not isinstance(analyzed_domain, str):
+        raise DSAEngineSchemaError("'levenshtein_analysis.analyzed_domain' must be a string.")
+
+    closest_candidate = lev_analysis.get("closest_candidate")
+    if closest_candidate is not None and not isinstance(closest_candidate, str):
+        raise DSAEngineSchemaError("'levenshtein_analysis.closest_candidate' must be a string or null.")
+
+    threshold_used = lev_analysis.get("threshold_used")
+    if (
+        isinstance(threshold_used, bool)
+        or not isinstance(threshold_used, int)
+        or threshold_used < 1
+    ):
+        raise DSAEngineSchemaError(
+            "'levenshtein_analysis.threshold_used' must be an integer >= 1."
+        )
+
+    is_typosquat = lev_analysis.get("is_typosquat_candidate")
+    if not isinstance(is_typosquat, bool):
+        raise DSAEngineSchemaError("'levenshtein_analysis.is_typosquat_candidate' must be a boolean.")
+
+    edit_distance = lev_analysis.get("edit_distance")
+    similarity_ratio = lev_analysis.get("similarity_ratio")
+
+    if closest_candidate is None:
+        if edit_distance is not None:
+            raise DSAEngineSchemaError(
+                "'levenshtein_analysis.edit_distance' must be null when closest_candidate is null."
+            )
+        if similarity_ratio is not None:
+            raise DSAEngineSchemaError(
+                "'levenshtein_analysis.similarity_ratio' must be null when closest_candidate is null."
+            )
+        if is_typosquat is not False:
+            raise DSAEngineSchemaError(
+                "'levenshtein_analysis.is_typosquat_candidate' must be false when closest_candidate is null."
+            )
+    else:
+        if (
+            isinstance(edit_distance, bool)
+            or not isinstance(edit_distance, int)
+            or edit_distance < 0
+        ):
+            raise DSAEngineSchemaError(
+                "'levenshtein_analysis.edit_distance' must be a non-negative integer when closest_candidate is present."
+            )
+        if (
+            isinstance(similarity_ratio, bool)
+            or not isinstance(similarity_ratio, (int, float))
+            or not math.isfinite(similarity_ratio)
+            or not (0.0 <= similarity_ratio <= 1.0)
+        ):
+            raise DSAEngineSchemaError(
+                "'levenshtein_analysis.similarity_ratio' must be a finite number between 0.0 and 1.0 when closest_candidate is present."
+            )
+        if is_typosquat:
+            if edit_distance == 0:
+                raise DSAEngineSchemaError(
+                    "Inconsistent 'is_typosquat_candidate'=true with edit_distance=0 (exact match)."
+                )
+            if edit_distance > threshold_used:
+                raise DSAEngineSchemaError(
+                    f"Inconsistent 'is_typosquat_candidate'=true with edit_distance={edit_distance} > threshold={threshold_used}."
+                )
+
+
 def validate_engine_response(
     response: Any,
     *,
@@ -187,73 +423,60 @@ def validate_engine_response(
     if status not in {"ok", "error"}:
         raise DSAEngineSchemaError(f"Engine status must be 'ok' or 'error', got {status!r}.")
 
-    # Validate request_id correlation
+    # Validate request_id correlation and type
     resp_request_id = response.get("request_id")
+    if resp_request_id is not None and not isinstance(resp_request_id, str):
+        raise DSAEngineSchemaError("Engine response 'request_id' must be a string or null.")
     if expected_request_id is not None and resp_request_id != expected_request_id:
         raise DSAEngineSchemaError(
             f"Correlation error: engine echoed request_id {resp_request_id!r}, "
             f"expected {expected_request_id!r}."
         )
 
-    # Engine metadata is required
-    metadata = response.get("engine_metadata")
-    if not isinstance(metadata, dict):
-        raise DSAEngineSchemaError("Engine response must include 'engine_metadata' object.")
-    for req_key in ("name", "version", "execution_time_ms"):
-        if req_key not in metadata:
-            raise DSAEngineSchemaError(f"engine_metadata missing required field: {req_key!r}.")
+    # Validate warnings if present
+    if "warnings" in response:
+        warnings = response.get("warnings")
+        if not isinstance(warnings, list) or not all(isinstance(w, str) for w in warnings):
+            raise DSAEngineSchemaError("Engine response 'warnings' must be an array of strings.")
+
+    # Engine metadata is always required
+    _validate_engine_metadata(response.get("engine_metadata"))
 
     # If status is error, validate the error object
     if status == "error":
         err = response.get("error")
-        if not isinstance(err, dict) or "message" not in err:
-            raise DSAEngineSchemaError("Engine returned status='error' without a valid 'error' object.")
+        if not isinstance(err, dict) or "message" not in err or not isinstance(err["message"], str):
+            raise DSAEngineSchemaError(
+                "Engine returned status='error' without a valid 'error' object containing 'message'."
+            )
+        if "code" in err and err["code"] is not None and not isinstance(err["code"], str):
+            raise DSAEngineSchemaError("Engine error 'code' must be a string or null.")
         return response
+
+    # If status is ok, error must not be present (or must be None)
+    err = response.get("error")
+    if err is not None:
+        raise DSAEngineSchemaError("Engine response must have error=null when status is 'ok'.")
 
     # If status is ok, validate evidence structure
     evidence = response.get("evidence")
     if not isinstance(evidence, dict):
         raise DSAEngineSchemaError("Engine response must include an 'evidence' object on status='ok'.")
 
+    for req_evidence_key in ("trie_matches", "hash_table_lookup", "levenshtein_analysis"):
+        if req_evidence_key not in evidence:
+            raise DSAEngineSchemaError(
+                f"Engine evidence missing required object: {req_evidence_key!r}."
+            )
+
     # 1. Trie matches
-    trie_matches = evidence.get("trie_matches")
-    if not isinstance(trie_matches, list):
-        raise DSAEngineSchemaError("'evidence.trie_matches' must be an array.")
-    for item in trie_matches:
-        if not isinstance(item, dict):
-            raise DSAEngineSchemaError("Each item in 'trie_matches' must be an object.")
-        for field_name in ("pattern", "category", "matched_in", "start_index", "length"):
-            if field_name not in item:
-                raise DSAEngineSchemaError(f"Item in 'trie_matches' missing field: {field_name!r}.")
-        if item["matched_in"] not in {"hostname", "path", "query"}:
-            raise DSAEngineSchemaError(f"Invalid 'matched_in' target: {item['matched_in']!r}.")
+    _validate_trie_matches(evidence["trie_matches"])
 
     # 2. Hash table lookup
-    hash_lookup = evidence.get("hash_table_lookup")
-    if not isinstance(hash_lookup, dict):
-        raise DSAEngineSchemaError("'evidence.hash_table_lookup' must be an object.")
-    if not isinstance(hash_lookup.get("matched"), bool):
-        raise DSAEngineSchemaError("'hash_table_lookup.matched' must be a boolean.")
-    for field_name in ("target_type", "dataset_category"):
-        if field_name not in hash_lookup:
-            raise DSAEngineSchemaError(f"'hash_table_lookup' missing field: {field_name!r}.")
+    _validate_hash_table_lookup(evidence["hash_table_lookup"])
 
     # 3. Levenshtein analysis
-    lev_analysis = evidence.get("levenshtein_analysis")
-    if not isinstance(lev_analysis, dict):
-        raise DSAEngineSchemaError("'evidence.levenshtein_analysis' must be an object.")
-    for field_name in (
-        "analyzed_domain",
-        "closest_candidate",
-        "edit_distance",
-        "similarity_ratio",
-        "threshold_used",
-        "is_typosquat_candidate",
-    ):
-        if field_name not in lev_analysis:
-            raise DSAEngineSchemaError(f"'levenshtein_analysis' missing field: {field_name!r}.")
-    if not isinstance(lev_analysis.get("is_typosquat_candidate"), bool):
-        raise DSAEngineSchemaError("'is_typosquat_candidate' must be a boolean.")
+    _validate_levenshtein_analysis(evidence["levenshtein_analysis"])
 
     return response
 
@@ -284,6 +507,9 @@ def invoke_dsa_engine(
                       or is not yet compiled, available is False with status="unavailable"
                       and assessment_label="not_assessed".
     """
+    if timeout_seconds is None:
+        timeout_seconds = DEFAULT_TIMEOUT_SECONDS
+
     executable = resolve_engine_path(engine_path)
 
     # 1. Verify binary existence without shell invocation
