@@ -1,6 +1,7 @@
 """Environment-based configuration for PhishTrace."""
 from __future__ import annotations
 
+import math
 import os
 from pathlib import Path
 
@@ -20,7 +21,18 @@ def _as_int(value: str | None, default: int) -> int:
     if value is None:
         return default
     try:
-        return int(value)
+        val = int(value)
+        return val if val > 0 else default
+    except (TypeError, ValueError):
+        return default
+
+
+def _as_float(value: str | None, default: float) -> float:
+    if value is None:
+        return default
+    try:
+        val = float(value)
+        return val if (math.isfinite(val) and val > 0) else default
     except (TypeError, ValueError):
         return default
 
@@ -50,4 +62,6 @@ class Config:
         "PHISHTRACE_DATABASE_PATH",
         str(PROJECT_ROOT / "instance" / "phishtrace.sqlite3"),
     )
+    ENGINE_PATH = os.getenv("PHISHTRACE_ENGINE_PATH")
+    ENGINE_TIMEOUT_SECONDS = _as_float(os.getenv("PHISHTRACE_ENGINE_TIMEOUT_SECONDS"), 1.5)
     JSON_SORT_KEYS = False

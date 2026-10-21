@@ -1,0 +1,39 @@
+token_id,token,category,description,notes
+tok-001,apexbank,brand_name,Fictional bank brand token,synthetic_fixture
+tok-002,nexuscloud,brand_name,Fictional cloud provider brand token,synthetic_fixture
+tok-003,starlightpay,brand_name,Fictional payment wallet brand token,synthetic_fixture
+tok-004,vortexmail,brand_name,Fictional mail service brand token,synthetic_fixture
+tok-005,aegissecur,brand_name,Fictional identity provider brand token,synthetic_fixture
+tok-006,novacredit,brand_name,Fictional credit union brand token,synthetic_fixture
+tok-007,solarpay,brand_name,Fictional merchant processor brand token,synthetic_fixture
+tok-008,zenithenergy,brand_name,Fictional utility brand token,synthetic_fixture
+tok-009,auroraship,brand_name,Fictional logistics brand token,synthetic_fixture
+tok-010,quantumauth,brand_name,Fictional auth portal brand token,synthetic_fixture
+tok-011,login,credential_action,Credential action keyword,synthetic_fixture
+tok-012,signin,credential_action,Credential action keyword,synthetic_fixture
+tok-013,auth,credential_action,Authentication action keyword,synthetic_fixture
+tok-014,password,credential_action,Credential secret keyword,synthetic_fixture
+tok-015,authenticate,credential_action,Credential verb keyword,synthetic_fixture
+tok-016,passcode,credential_action,Credential token keyword,synthetic_fixture
+tok-017,credential,credential_action,Credential noun keyword,synthetic_fixture
+tok-018,verify,urgency_keyword,Social engineering verification lure,synthetic_fixture
+tok-019,suspended,urgency_keyword,Account suspension lure keyword,synthetic_fixture
+tok-020,urgent,urgency_keyword,Urgency indicator keyword,synthetic_fixture
+tok-021,locked,urgency_keyword,Account locked lure keyword,synthetic_fixture
+tok-022,action-required,urgency_keyword,Action required lure keyword,synthetic_fixture
+tok-023,alert,urgency_keyword,Security alert lure keyword,synthetic_fixture
+tok-024,expire,urgency_keyword,Credential expiration lure keyword,synthetic_fixture
+tok-025,immediate,urgency_keyword,Urgency time pressure keyword,synthetic_fixture
+tok-026,security,security_token,Trust lure security token,synthetic_fixture
+tok-027,account,security_token,Target asset account keyword,synthetic_fixture
+tok-028,billing,security_token,Financial billing token,synthetic_fixture
+tok-029,wallet,security_token,Digital asset wallet token,synthetic_fixture
+tok-030,kyc,security_token,Identity compliance verification token,synthetic_fixture
+tok-031,recovery,security_token,Account recovery procedure token,synthetic_fixture
+tok-032,support,security_token,Customer support lure token,synthetic_fixture
+tok-033,portal,security_token,Access portal keyword,synthetic_fixture
+tok-034,secure,generic,Generic security modifier keyword,synthetic_fixture
+tok-035,update,generic,Generic account maintenance keyword,synthetic_fixture
+tok-036,session,generic,Session management keyword,synthetic_fixture
+tok-037,confirm,generic,Confirmation lure keyword,synthetic_fixture
+tok-038,profile,generic,User profile keyword,synthetic_fixture

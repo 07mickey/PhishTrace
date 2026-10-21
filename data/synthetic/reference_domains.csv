@@ -1,0 +1,11 @@
+domain_id,reference_domain,brand_name,registrable_label,sector,notes
+ref-001,apexbank.test,apexbank,apexbank,banking,fictional_commercial_bank
+ref-002,nexuscloud.test,nexuscloud,nexuscloud,cloud_services,fictional_cloud_provider
+ref-003,starlightpay.test,starlightpay,starlightpay,payment_gateway,fictional_digital_wallet
+ref-004,vortexmail.test,vortexmail,vortexmail,email_communications,fictional_secure_mail_service
+ref-005,aegissecur.test,aegissecur,aegissecur,identity_security,fictional_mfa_provider
+ref-006,novacredit.test,novacredit,novacredit,financial_services,fictional_credit_union
+ref-007,solarpay.test,solarpay,solarpay,e-commerce_payments,fictional_merchant_processor
+ref-008,zenithenergy.test,zenithenergy,zenithenergy,utilities,fictional_energy_utility
+ref-009,auroraship.test,auroraship,auroraship,logistics_delivery,fictional_freight_carrier
+ref-010,quantumauth.test,quantumauth,quantumauth,authentication_platform,fictional_sso_portal

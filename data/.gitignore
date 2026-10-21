@@ -1,0 +1,12 @@
+# Raw dataset downloads and uncompressed source dumps
+raw/
+*.zip
+*.tar.gz
+*.tar.xz
+
+# Processed evaluation corpora and derived datasets (kept local)
+processed/
+
+# Obsolete source-specific historical reports and reference notes (kept local on disk)
+reports/
+reference/
