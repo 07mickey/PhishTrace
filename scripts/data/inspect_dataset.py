@@ -114,24 +114,38 @@ def profile_dataset(
             raise ValueError(f"File is empty: {filepath}")
 
     headers_stripped = [h.strip() for h in headers]
+    if not headers_stripped:
+        raise ValueError(f"CSV header row is empty: {filepath}")
 
-    # Identify URL column
-    url_col = url_col_override
-    if not url_col:
-        url_col = find_column_by_candidates(headers_stripped, ["URL", "url", "Url", "url_string", "indicator_value"])
-    if not url_col:
-        raise ValueError(f"Could not identify URL column. Available headers: {headers_stripped}")
+    # Identify URL column (optional)
+    url_col = None
+    if url_col_override:
+        if url_col_override not in headers_stripped:
+            raise ValueError(f"Specified URL column {url_col_override!r} not found in headers: {headers_stripped}")
+        url_col = url_col_override
+    else:
+        found_url = find_column_by_candidates(
+            headers_stripped,
+            ["URL", "url", "Url", "url_string", "indicator_value", "reference_domain", "hostname", "domain", "canonical_domain", "token"]
+        )
+        url_col = found_url if found_url else None
 
-    url_idx = headers_stripped.index(url_col)
+    url_idx = headers_stripped.index(url_col) if url_col else None
 
-    # Identify Label column
-    label_col = label_col_override
-    if not label_col:
-        label_col = find_column_by_candidates(headers_stripped, ["label", "Label", "class", "Class", "target", "result"])
-    if not label_col:
-        raise ValueError(f"Could not identify Label column. Available headers: {headers_stripped}")
+    # Identify Label column (optional)
+    label_col = None
+    if label_col_override:
+        if label_col_override not in headers_stripped:
+            raise ValueError(f"Specified Label column {label_col_override!r} not found in headers: {headers_stripped}")
+        label_col = label_col_override
+    else:
+        found_label = find_column_by_candidates(
+            headers_stripped,
+            ["label", "Label", "class", "Class", "target", "result", "status", "dataset_category", "expected_hash_category", "category"]
+        )
+        label_col = found_label if found_label else None
 
-    label_idx = headers_stripped.index(label_col)
+    label_idx = headers_stripped.index(label_col) if label_col else None
 
     # Streaming evaluation
     total_rows = 0
@@ -147,6 +161,10 @@ def profile_dataset(
 
     url_lengths = []
 
+    # Determine minimum required columns for row length sanity check
+    active_indices = [idx for idx in (url_idx, label_idx) if idx is not None]
+    min_required_len = (max(active_indices) + 1) if active_indices else 1
+
     with open(filepath, "r", encoding="utf-8-sig", errors="replace") as f:
         reader = csv.reader(f)
         _ = next(reader)  # skip header
@@ -157,36 +175,42 @@ def profile_dataset(
 
             total_rows += 1
 
-            if len(row) <= max(url_idx, label_idx):
+            if len(row) < min_required_len:
                 malformed_csv_rows += 1
                 continue
 
-            raw_url = row[url_idx].strip()
-            raw_label = row[label_idx].strip()
+            raw_url = row[url_idx].strip() if url_idx is not None else None
+            raw_label = row[label_idx].strip() if label_idx is not None else None
 
-            if not raw_url:
-                empty_url_rows += 1
-            if not raw_label:
-                empty_label_rows += 1
+            if url_idx is not None:
+                if not raw_url:
+                    empty_url_rows += 1
+                url_occurrences[raw_url] += 1
+                if raw_url:
+                    url_lengths.append(len(raw_url))
+                    is_valid, fail_reason = validate_url_syntax(raw_url)
+                    if is_valid:
+                        valid_syntax_count += 1
+                    else:
+                        syntax_failure_counter[fail_reason] += 1
 
-            label_counter[raw_label] += 1
-            url_occurrences[raw_url] += 1
-            url_to_labels[raw_url].add(raw_label)
-
-            if raw_url:
-                url_lengths.append(len(raw_url))
-                is_valid, fail_reason = validate_url_syntax(raw_url)
-                if is_valid:
-                    valid_syntax_count += 1
-                else:
-                    syntax_failure_counter[fail_reason] += 1
+            if label_idx is not None:
+                if not raw_label:
+                    empty_label_rows += 1
+                label_counter[raw_label] += 1
+                if url_idx is not None and raw_url:
+                    url_to_labels[raw_url].add(raw_label)
 
     # Analysis of duplicates and conflicts
-    unique_urls = len(url_occurrences)
-    duplicate_urls_count = sum(1 for count in url_occurrences.values() if count > 1)
-    redundant_duplicate_rows = sum(count - 1 for count in url_occurrences.values() if count > 1)
+    unique_urls = len(url_occurrences) if url_idx is not None else 0
+    duplicate_urls_count = sum(1 for count in url_occurrences.values() if count > 1) if url_idx is not None else 0
+    redundant_duplicate_rows = sum(count - 1 for count in url_occurrences.values() if count > 1) if url_idx is not None else 0
 
-    conflicting_urls = {u: list(labels) for u, labels in url_to_labels.items() if len(labels) > 1}
+    conflicting_urls = (
+        {u: list(labels) for u, labels in url_to_labels.items() if len(labels) > 1}
+        if (url_idx is not None and label_idx is not None)
+        else {}
+    )
     conflicting_urls_count = len(conflicting_urls)
 
     len_min = min(url_lengths) if url_lengths else 0
@@ -206,6 +230,8 @@ def profile_dataset(
             "headers": headers_stripped,
             "url_column": url_col,
             "label_column": label_col,
+            "has_url_column": url_col is not None,
+            "has_label_column": label_col is not None,
         },
         "row_counts": {
             "total_rows_parsed": total_rows,
@@ -216,6 +242,7 @@ def profile_dataset(
         "labels": {
             "frequencies": dict(label_counter),
             "distinct_labels": list(label_counter.keys()),
+            "status": "labeled" if label_col else "unlabeled_dataset",
         },
         "cardinality_and_duplicates": {
             "unique_urls": unique_urls,
@@ -247,6 +274,9 @@ def format_markdown_report(profile: dict, inspection_date: str) -> str:
     sv = profile["syntax_validation"]
     ls = profile["length_statistics"]
 
+    url_display = si['url_column'] if si['has_url_column'] else "(None — No URL column detected)"
+    label_display = si['label_column'] if si['has_label_column'] else "(None — Unlabeled dataset)"
+
     report_lines = [
         f"# PhishTrace — Dataset Quality Profile: {fi['filename']}",
         "",
@@ -264,8 +294,8 @@ def format_markdown_report(profile: dict, inspection_date: str) -> str:
         "| :--- | :--- | :--- |",
         f"| **Total Rows Parsed** | `{rc['total_rows_parsed']:,}` | Full row scan of the uncompressed CSV |",
         f"| **Total Columns** | `{si['total_columns']}` | Total feature columns in header |",
-        f"| **Identified URL Field** | `{si['url_column']}` | Target field evaluated for lexical features |",
-        f"| **Identified Label Field** | `{si['label_column']}` | Binary classification ground truth |",
+        f"| **Identified URL Field** | `{url_display}` | Target field evaluated for lexical features |",
+        f"| **Identified Label Field** | `{label_display}` | Binary classification ground truth |",
         f"| **Empty / Missing URLs** | `{rc['empty_url_rows']:,}` | Records lacking any URL string |",
         f"| **Empty / Missing Labels** | `{rc['empty_label_rows']:,}` | Records lacking ground-truth class |",
         f"| **Unique URL Strings** | `{cd['unique_urls']:,}` | Distinct URL cardinality |",
@@ -278,15 +308,24 @@ def format_markdown_report(profile: dict, inspection_date: str) -> str:
         "",
         "## 2. Label Distribution Analysis",
         "",
-        "| Raw Label Value | Record Count | Percentage | Published Mapping |",
-        "| :---: | :---: | :---: | :--- |",
     ]
 
     total_parsed = rc["total_rows_parsed"]
-    for raw_label, count in lbl["frequencies"].items():
-        pct = round((count / total_parsed) * 100, 2) if total_parsed else 0.0
-        mapping_desc = "Legitimate (Benign)" if str(raw_label) == "1" else ("Phishing (Malicious)" if str(raw_label) == "0" else "Unknown / Unclassified")
-        report_lines.append(f"| `{raw_label}` | {count:,} | {pct}% | {mapping_desc} |")
+    if si["has_label_column"] and lbl["frequencies"]:
+        report_lines.extend([
+            "| Raw Label Value | Record Count | Percentage | Published Mapping |",
+            "| :---: | :---: | :---: | :--- |",
+        ])
+        for raw_label, count in lbl["frequencies"].items():
+            pct = round((count / total_parsed) * 100, 2) if total_parsed else 0.0
+            mapping_desc = (
+                "Legitimate (Benign)"
+                if str(raw_label) == "1"
+                else ("Phishing (Malicious)" if str(raw_label) == "0" else "Categorical / Enum Value")
+            )
+            report_lines.append(f"| `{raw_label}` | {count:,} | {pct}% | {mapping_desc} |")
+    else:
+        report_lines.append("No classification label column detected. Label distribution analysis skipped for this dataset.")
 
     report_lines.extend([
         "",
@@ -295,21 +334,28 @@ def format_markdown_report(profile: dict, inspection_date: str) -> str:
         "## 3. Data Integrity & Cardinality Findings",
         "",
         "### Deduplication & Multi-Instance Rows",
-        f"- **Unique URLs**: `{cd['unique_urls']:,}` distinct URL entries out of `{total_parsed:,}` rows.",
-        f"- **Duplicate URLs**: `{cd['duplicate_urls_present']:,}` URLs appear across multiple rows.",
-        f"- **Redundant Row Overhead**: `{cd['redundant_row_instances']:,}` redundant duplicate row instances exist that must be pruned during canonical deduplication.",
-        "",
-        "### Conflicting Labels",
-        f"- **Conflicting URLs Count**: `{cd['conflicting_label_urls_count']:,}`",
     ])
 
-    if cd["conflicting_label_urls_count"] > 0:
-        report_lines.append("- **Sample Conflicting URLs & Mapped Labels**:")
-        for url, labels in cd["sample_conflicting_urls"].items():
-            report_lines.append(f"  - `{url}` $\\rightarrow$ labels `{labels}`")
-        report_lines.append("> **Quality Mandate**: Conflicting-label entries are toxic to evaluation integrity and must be discarded from the benchmark corpus.")
+    if si["has_url_column"]:
+        report_lines.extend([
+            f"- **Unique URLs**: `{cd['unique_urls']:,}` distinct URL entries out of `{total_parsed:,}` rows.",
+            f"- **Duplicate URLs**: `{cd['duplicate_urls_present']:,}` URLs appear across multiple rows.",
+            f"- **Redundant Row Overhead**: `{cd['redundant_row_instances']:,}` redundant duplicate row instances exist that must be pruned during canonical deduplication.",
+            "",
+            "### Conflicting Labels",
+            f"- **Conflicting URLs Count**: `{cd['conflicting_label_urls_count']:,}`",
+        ])
+        if cd["conflicting_label_urls_count"] > 0:
+            report_lines.append("- **Sample Conflicting URLs & Mapped Labels**:")
+            for url, labels in cd["sample_conflicting_urls"].items():
+                report_lines.append(f"  - `{url}` $\\rightarrow$ labels `{labels}`")
+            report_lines.append("> **Quality Mandate**: Conflicting-label entries are toxic to evaluation integrity and must be discarded from the benchmark corpus.")
+        elif si["has_label_column"]:
+            report_lines.append("- Zero conflicting-label URLs detected.")
+        else:
+            report_lines.append("- Conflicting label analysis skipped (unlabeled dataset).")
     else:
-        report_lines.append("- Zero conflicting-label URLs detected.")
+        report_lines.append("- URL cardinality and duplicate checks skipped (no URL column detected).")
 
     report_lines.extend([
         "",
@@ -317,25 +363,33 @@ def format_markdown_report(profile: dict, inspection_date: str) -> str:
         "",
         "## 4. URL Syntax & Lexical Distribution",
         "",
-        f"- **Valid Canonical Syntax**: `{sv['valid_syntax_count']:,}` ({round((sv['valid_syntax_count']/total_parsed)*100, 2) if total_parsed else 0}%)",
-        f"- **Syntax Failures**: `{sv['syntax_failure_count']:,}` ({round((sv['syntax_failure_count']/total_parsed)*100, 2) if total_parsed else 0}%)",
-        "",
-        "| Failure Reason | Occurrences | Impact on Lexical Engine |",
-        "| :--- | :---: | :--- |",
     ])
 
-    if sv["syntax_failure_reasons"]:
-        for reason, cnt in sv["syntax_failure_reasons"].items():
-            report_lines.append(f"| `{reason}` | {cnt:,} | Requires canonical prefix normalization or exclusion |")
+    if si["has_url_column"]:
+        report_lines.extend([
+            f"- **Valid Canonical Syntax**: `{sv['valid_syntax_count']:,}` ({round((sv['valid_syntax_count']/total_parsed)*100, 2) if total_parsed else 0}%)",
+            f"- **Syntax Failures**: `{sv['syntax_failure_count']:,}` ({round((sv['syntax_failure_count']/total_parsed)*100, 2) if total_parsed else 0}%)",
+            "",
+            "| Failure Reason | Occurrences | Impact on Lexical Engine |",
+            "| :--- | :---: | :--- |",
+        ])
+        if sv["syntax_failure_reasons"]:
+            for reason, cnt in sv["syntax_failure_reasons"].items():
+                report_lines.append(f"| `{reason}` | {cnt:,} | Requires canonical prefix normalization or exclusion |")
+        else:
+            report_lines.append("| None | 0 | All URLs conform to basic URI syntax |")
+
+        report_lines.extend([
+            "",
+            "### URL String Length Statistics",
+            f"- **Shortest URL**: `{ls['min_length']}` characters",
+            f"- **Longest URL**: `{ls['max_length']}` characters",
+            f"- **Mean Length**: `{ls['avg_length']}` characters",
+        ])
     else:
-        report_lines.append("| None | 0 | All URLs conform to basic URI syntax |")
+        report_lines.append("- URL syntax and length analysis skipped (no URL column detected).")
 
     report_lines.extend([
-        "",
-        "### URL String Length Statistics",
-        f"- **Shortest URL**: `{ls['min_length']}` characters",
-        f"- **Longest URL**: `{ls['max_length']}` characters",
-        f"- **Mean Length**: `{ls['avg_length']}` characters",
         "",
         "---",
         "",
@@ -345,29 +399,6 @@ def format_markdown_report(profile: dict, inspection_date: str) -> str:
         "```text",
         ", ".join(si["headers"]),
         "```",
-        "",
-        "---",
-        "",
-        "## 6. Alignment with PhishTrace Engine & Canonical Schemas",
-        "",
-        "### Available Fields vs. `data/SCHEMAS.md` Requirements",
-        "| Target Schema Field (`evaluation_corpus.csv`) | Source Field in PhiUSIIL | Availability Status & Remediation |",
-        "| :--- | :--- | :--- |",
-        "| `sample_id` | `FILENAME` / deterministic hash | `FILENAME` exists (or deterministic SHA-256 hash prefix) |",
-        "| `url` | `URL` | Present (requires scheme/case normalization) |",
-        "| `hostname` | `Domain` | Present (requires lowercase ASCII normalization) |",
-        "| `ground_truth_label` | `label` | Present (`1` $\\rightarrow$ `benign`, `0` $\\rightarrow$ `phishing`) |",
-        "| `source_dataset` | *(None)* | Must be populated as constant `\"uci_phiusiil_2024\"` |",
-        "| `source_sample_id` | `FILENAME` | Populated directly from source `FILENAME` field |",
-        "| `collection_date_utc` | *(None)* | Not recorded per-row; documented at corpus level |",
-        "| `verification_method` | *(None)* | Populated as `third_party_consensus` (per author methodology) |",
-        "| `split_category` | *(None)* | Assigned during downstream sampling (`test` / `robustness_variant`) |",
-        "| `notes` | *(None)* | Optional field; left null or used for variation metadata |",
-        "",
-        "### Prohibited Inferences (Data Integrity Mandate)",
-        "- **No Webpage Features Ingested**: The 50+ webpage source-code features in PhiUSIIL will not be used, preserving the C++ engine's zero-crawl, pure lexical architecture.",
-        "- **No Imputed Confidence**: PhiUSIIL provides binary 0/1 labels. PhishTrace will NOT invent floating-point confidence scores.",
-        "- **Zero Ingestion into Engine Lookup Tables**: Confirmed; this corpus will remain strictly isolated from `phishing_indicators.csv` and `verified_benign_indicators.csv`.",
     ])
 
     return "\n".join(report_lines) + "\n"
@@ -386,23 +417,35 @@ def main():
     args = parser.parse_args()
 
     print(f"[+] Profiling dataset: {args.csv_path}")
-    profile = profile_dataset(
-        args.csv_path,
-        url_col_override=args.url_col,
-        label_col_override=args.label_col,
-        max_rows=args.max_rows,
-    )
+    try:
+        profile = profile_dataset(
+            args.csv_path,
+            url_col_override=args.url_col,
+            label_col_override=args.label_col,
+            max_rows=args.max_rows,
+        )
+    except (FileNotFoundError, ValueError) as err:
+        print(f"[!] Error inspecting dataset: {err}", file=sys.stderr)
+        sys.exit(1)
 
     fi = profile["file_info"]
+    si = profile["schema_info"]
     rc = profile["row_counts"]
     lbl = profile["labels"]
     cd = profile["cardinality_and_duplicates"]
 
-    print(f"[✓] Inspected {rc['total_rows_parsed']:,} rows across {profile['schema_info']['total_columns']} columns.")
+    print(f"[✓] Inspected {rc['total_rows_parsed']:,} rows across {si['total_columns']} columns.")
     print(f"[✓] SHA-256: {fi['sha256']}")
-    print(f"[✓] Labels: {lbl['frequencies']}")
-    print(f"[✓] Unique URLs: {cd['unique_urls']:,} | Duplicates: {cd['duplicate_urls_present']:,}")
-    print(f"[✓] Conflicting Labels: {cd['conflicting_label_urls_count']:,}")
+    if si["has_label_column"]:
+        print(f"[✓] Labels: {lbl['frequencies']}")
+    else:
+        print("[✓] Labels: Skipped (unlabeled dataset)")
+
+    if si["has_url_column"]:
+        print(f"[✓] Unique URLs: {cd['unique_urls']:,} | Duplicates: {cd['duplicate_urls_present']:,}")
+        print(f"[✓] Conflicting Labels: {cd['conflicting_label_urls_count']:,}")
+    else:
+        print("[✓] URL Analysis: Skipped (no URL column detected)")
 
     if args.json_out:
         with open(args.json_out, "w", encoding="utf-8") as f:

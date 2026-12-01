@@ -61,7 +61,9 @@ class TestValidateSyntheticData(unittest.TestCase):
 
     def test_actual_repository_fixtures(self):
         """Verifies that the actual repository synthetic fixtures pass all validation rules."""
-        actual_synth_dir = Path("data/synthetic")
+        actual_synth_dir = Path(__file__).resolve().parents[3] / "data" / "synthetic"
+        if not actual_synth_dir.exists():
+            actual_synth_dir = Path("data/synthetic")
         self.assertTrue(actual_synth_dir.exists(), "data/synthetic must exist")
         res = validate_synthetic_dataset(actual_synth_dir)
         self.assertTrue(res.is_valid, f"Actual synthetic fixtures failed validation: {res.errors}")

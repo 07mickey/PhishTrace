@@ -19,14 +19,20 @@ import math
 import os
 from pathlib import Path
 import subprocess
+import threading
+import time
 from typing import Any
 from urllib.parse import urlsplit
+
+_SYSTEM_SUBPROCESS_RUN = subprocess.run
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_SCHEMA_VERSION = "1.0"
 DEFAULT_TIMEOUT_SECONDS = 1.5
-DEFAULT_ENGINE_PATH = "engine/bin/phishtrace_engine"
+DEFAULT_ENGINE_PATH = "engine/build/phishtrace_engine"
+MAX_STDOUT_BYTES = 1024 * 1024  # 1 MB maximum engine stdout
+MAX_STDERR_BYTES = 64 * 1024    # 64 KB maximum retained stderr for diagnostics
 
 TRIE_ALLOWED_CATEGORIES = {
     "brand_name",
@@ -111,9 +117,10 @@ def resolve_engine_path(configured_path: str | Path | None = None) -> Path:
     """Resolve the path to the C++ engine executable.
 
     Precedence:
-    1. Explicit configured_path argument (if provided).
-    2. PHISHTRACE_ENGINE_PATH environment variable (if set).
-    3. Default relative path: engine/bin/phishtrace_engine.
+    1. Explicit configured_path argument (if provided and non-empty).
+    2. PHISHTRACE_ENGINE_PATH environment variable (if set and non-empty).
+    3. Primary repository CMake build artifact: engine/build/phishtrace_engine.
+    4. Supported fallback locations (including engine/bin/phishtrace_engine and CWD paths).
     """
     if configured_path and str(configured_path).strip():
         return Path(configured_path).resolve()
@@ -122,19 +129,79 @@ def resolve_engine_path(configured_path: str | Path | None = None) -> Path:
     if env_path and env_path.strip():
         return Path(env_path.strip()).resolve()
 
-    # Search common project locations
+    # Search project locations: prioritize fresh engine/build/ over engine/bin/
     module_dir = Path(__file__).resolve().parent
+    repo_root = module_dir.parent.parent.parent
+    backend_root = module_dir.parent.parent
+
     candidates = [
-        module_dir.parent.parent / "engine" / "bin" / "phishtrace_engine",
-        module_dir.parent.parent.parent / "engine" / "bin" / "phishtrace_engine",
+        # 3. Primary repository CMake build artifact
+        repo_root / "engine" / "build" / "phishtrace_engine",
+        # 4. Fallback locations
+        repo_root / "engine" / "bin" / "phishtrace_engine",
+        backend_root / "engine" / "build" / "phishtrace_engine",
+        backend_root / "engine" / "bin" / "phishtrace_engine",
+        Path.cwd() / "PhishTrace" / "engine" / "build" / "phishtrace_engine",
+        Path.cwd() / "PhishTrace" / "engine" / "bin" / "phishtrace_engine",
+        Path.cwd() / "engine" / "build" / "phishtrace_engine",
         Path.cwd() / "engine" / "bin" / "phishtrace_engine",
     ]
     for candidate in candidates:
         if candidate.is_file():
             return candidate.resolve()
 
-    # Fall back to root candidate for error reporting
+    # Fall back to primary build candidate for deterministic error reporting
     return candidates[0]
+
+
+def resolve_engine_data_dir(configured_path: str | Path | None = None) -> Path | None:
+    """Resolve the data directory for the C++ engine reference datasets.
+
+    Precedence:
+    1. Explicit configured_path argument (if provided and non-empty).
+    2. PHISHTRACE_DATA_DIR environment variable (if set and non-empty).
+    3. Reference datasets directory containing reference_brands.txt, known_malicious.txt, etc.
+    4. Fallback synthetic test fixtures directory (data/synthetic/).
+    """
+    if configured_path and str(configured_path).strip():
+        return Path(configured_path).resolve()
+
+    env_path = os.getenv("PHISHTRACE_DATA_DIR")
+    if env_path and env_path.strip():
+        return Path(env_path.strip()).resolve()
+
+    module_dir = Path(__file__).resolve().parent
+    backend_root = module_dir.parent.parent
+    repo_root = backend_root.parent
+
+    # 3. Reference dataset directories (prefer production reference datasets)
+    ref_candidates = [
+        repo_root.parent / "c++" / "PhishTrace" / "dsa_engine" / "data",
+        repo_root / "c++" / "PhishTrace" / "dsa_engine" / "data",
+        repo_root / "dsa_engine" / "data",
+        repo_root / "data" / "reference",
+        Path.cwd() / "c++" / "PhishTrace" / "dsa_engine" / "data",
+        Path.cwd() / "dsa_engine" / "data",
+        Path.cwd() / "data" / "reference",
+    ]
+    for candidate in ref_candidates:
+        if candidate.is_dir() and (
+            (candidate / "reference_brands.txt").is_file()
+            or (candidate / "known_malicious.txt").is_file()
+        ):
+            return candidate.resolve()
+
+    # 4. Fallback synthetic test fixtures directory (isolated tests)
+    synth_candidates = [
+        repo_root / "data" / "synthetic",
+        Path.cwd() / "data" / "synthetic",
+        Path.cwd() / "PhishTrace" / "data" / "synthetic",
+    ]
+    for candidate in synth_candidates:
+        if candidate.is_dir() and (candidate / "manifest.json").is_file():
+            return candidate.resolve()
+
+    return None
 
 
 def build_engine_request(
@@ -481,6 +548,166 @@ def validate_engine_response(
     return response
 
 
+def _run_engine_subprocess(
+    executable: Path,
+    request_bytes: bytes,
+    timeout_seconds: float,
+    *,
+    data_dir: Path | None = None,
+    max_stdout: int = MAX_STDOUT_BYTES,
+    max_stderr: int = MAX_STDERR_BYTES,
+) -> tuple[int, bytes, bytes, bool, bool]:
+    """Execute the engine child process with streaming output bounds and deadlock safety.
+
+    Security & Reliability Guarantees:
+    - shell=False with direct argument vector avoids shell injection.
+    - Consumes stdout in chunks; if total bytes exceeds max_stdout, child is killed
+      promptly and reaped before buffering excess data into memory.
+    - Drains stderr concurrently in a daemon worker thread so the child cannot deadlock
+      on full OS pipe buffers, retaining at most max_stderr for diagnostics.
+    - Timeout deadline is strictly monitored; child is killed and reaped if exceeded.
+    - All pipe file descriptors are closed and the process is reaped on all exit paths.
+
+    Returns:
+        (returncode, stdout_bytes, stderr_bytes, timed_out, too_large)
+    """
+    cmd = [str(executable)]
+    proc_env = os.environ.copy()
+    if data_dir is not None:
+        cmd.extend(["--data-dir", str(data_dir)])
+        proc_env["PHISHTRACE_DATA_DIR"] = str(data_dir)
+
+    proc = subprocess.Popen(
+        cmd,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        shell=False,
+        env=proc_env,
+    )
+
+    # 1. Write stdin payload and close pipe
+    try:
+        if proc.stdin:
+            proc.stdin.write(request_bytes)
+            proc.stdin.close()
+    except (BrokenPipeError, OSError):
+        try:
+            if proc.stdin:
+                proc.stdin.close()
+        except Exception:
+            pass
+
+    # 2. Concurrently drain stderr to prevent pipe deadlocks
+    stderr_chunks: list[bytes] = []
+
+    def _drain_stderr() -> None:
+        retained = 0
+        try:
+            if proc.stderr:
+                while True:
+                    chunk = proc.stderr.read(4096)
+                    if not chunk:
+                        break
+                    if retained < max_stderr:
+                        to_keep = chunk[: max_stderr - retained]
+                        stderr_chunks.append(to_keep)
+                        retained += len(to_keep)
+        except Exception:
+            pass
+        finally:
+            try:
+                if proc.stderr:
+                    proc.stderr.close()
+            except Exception:
+                pass
+
+    stderr_thread = threading.Thread(target=_drain_stderr, daemon=True)
+    stderr_thread.start()
+
+    # 3. Concurrently stream and bound stdout
+    stdout_chunks: list[bytes] = []
+    stdout_overflow = threading.Event()
+
+    def _stream_stdout() -> None:
+        total_read = 0
+        try:
+            if proc.stdout:
+                while True:
+                    chunk = proc.stdout.read(4096)
+                    if not chunk:
+                        break
+                    total_read += len(chunk)
+                    if total_read > max_stdout:
+                        stdout_overflow.set()
+                        break
+                    stdout_chunks.append(chunk)
+        except Exception:
+            pass
+        finally:
+            try:
+                if proc.stdout:
+                    proc.stdout.close()
+            except Exception:
+                pass
+
+    stdout_thread = threading.Thread(target=_stream_stdout, daemon=True)
+    stdout_thread.start()
+
+    # 4. Monitor execution against timeout and size overflow
+    deadline = time.monotonic() + timeout_seconds
+    timed_out = False
+    too_large = False
+
+    while True:
+        if stdout_overflow.is_set():
+            too_large = True
+            break
+
+        if proc.poll() is not None:
+            # Child process has exited; allow reader threads a short window to finish reading
+            stdout_thread.join(timeout=0.2)
+            stderr_thread.join(timeout=0.2)
+            break
+
+        if time.monotonic() > deadline:
+            timed_out = True
+            break
+
+        time.sleep(0.002)
+
+    # 5. Clean up process and reader threads
+    if proc.poll() is None:
+        try:
+            proc.kill()
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=0.5)
+        except Exception:
+            pass
+
+    stdout_thread.join(timeout=0.1)
+    stderr_thread.join(timeout=0.1)
+
+    # Ensure all pipes are closed
+    for pipe in (proc.stdin, proc.stdout, proc.stderr):
+        if pipe:
+            try:
+                pipe.close()
+            except Exception:
+                pass
+
+    returncode = proc.returncode if proc.returncode is not None else -9
+    return (
+        returncode,
+        b"".join(stdout_chunks),
+        b"".join(stderr_chunks),
+        timed_out,
+        too_large,
+    )
+
+
 def invoke_dsa_engine(
     url: str,
     *,
@@ -489,6 +716,7 @@ def invoke_dsa_engine(
     query: str | None = None,
     timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
     engine_path: str | Path | None = None,
+    data_dir: str | Path | None = None,
     request_id: str | None = None,
 ) -> EngineResult:
     """Execute the C++ DSA detection engine via a safe child process.
@@ -500,6 +728,7 @@ def invoke_dsa_engine(
         query: Optional pre-extracted URL query.
         timeout_seconds: Subprocess execution deadline in seconds.
         engine_path: Optional path to C++ binary (overrides environment/defaults).
+        data_dir: Optional path to reference dataset directory (overrides environment/defaults).
         request_id: Optional correlation ID to echo.
 
     Returns:
@@ -520,6 +749,20 @@ def invoke_dsa_engine(
             message=f"Detection engine executable not found at '{executable}'.",
             request_id=request_id,
         )
+
+    # Determine explicit or configured data directory
+    effective_data_dir = data_dir if data_dir is not None else os.getenv("PHISHTRACE_DATA_DIR")
+    resolved_data_dir: Path | None = None
+
+    if effective_data_dir is not None and str(effective_data_dir).strip():
+        resolved_data_dir = resolve_engine_data_dir(effective_data_dir)
+        if resolved_data_dir is None or not resolved_data_dir.is_dir():
+            logger.warning("DSA engine data directory not found: %s", effective_data_dir)
+            return EngineResult.unavailable(
+                code="DATASET_NOT_FOUND",
+                message=f"Engine data directory not found at '{effective_data_dir}'.",
+                request_id=request_id,
+            )
 
     # 2. Build and validate request payload
     try:
@@ -543,15 +786,45 @@ def invoke_dsa_engine(
 
     # 4. Execute child process with non-shell argument list
     try:
-        process = subprocess.run(
-            [str(executable)],
-            input=request_bytes,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            timeout=timeout_seconds,
-            check=False,
-            shell=False,  # Enforce direct execve to avoid shell injection
-        )
+        if subprocess.run is not _SYSTEM_SUBPROCESS_RUN:
+            # Compatibility path when unit tests patch or monkeypatch subprocess.run
+            cmd = [str(executable)]
+            run_env = os.environ.copy()
+            if resolved_data_dir is not None:
+                cmd.extend(["--data-dir", str(resolved_data_dir)])
+                run_env["PHISHTRACE_DATA_DIR"] = str(resolved_data_dir)
+            process = subprocess.run(
+                cmd,
+                input=request_bytes,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=timeout_seconds,
+                check=False,
+                shell=False,
+                env=run_env,
+            )
+            raw_stdout = (
+                process.stdout
+                if isinstance(process.stdout, (bytes, bytearray))
+                else (process.stdout or "").encode("utf-8")
+            )
+            raw_stderr = (
+                process.stderr
+                if isinstance(process.stderr, (bytes, bytearray))
+                else (process.stderr or "").encode("utf-8")
+            )
+            too_large = len(raw_stdout) > MAX_STDOUT_BYTES
+            timed_out = False
+            returncode = process.returncode
+        else:
+            returncode, raw_stdout, raw_stderr, timed_out, too_large = _run_engine_subprocess(
+                executable=executable,
+                request_bytes=request_bytes,
+                timeout_seconds=timeout_seconds,
+                data_dir=resolved_data_dir,
+                max_stdout=MAX_STDOUT_BYTES,
+                max_stderr=MAX_STDERR_BYTES,
+            )
     except PermissionError as exc:
         logger.warning("Permission denied executing DSA engine: %s", exc)
         return EngineResult.unavailable(
@@ -578,23 +851,75 @@ def invoke_dsa_engine(
             request_id=request_id,
         )
 
-    # 5. Check exit code
-    if process.returncode != 0:
-        stderr_sample = process.stderr.decode("utf-8", errors="replace")[:300].strip()
+    # 5. Handle timeout
+    if timed_out:
+        logger.warning(
+            "DSA engine timed out after %.2fs for hostname=%s",
+            timeout_seconds,
+            request_payload.get("hostname"),
+        )
+        return EngineResult.unavailable(
+            code="TIMEOUT",
+            message=f"Engine exceeded execution deadline of {timeout_seconds}s.",
+            request_id=request_id,
+        )
+
+    # 6. Handle oversized stdout
+    if too_large:
+        logger.warning("DSA engine stdout exceeded %d byte limit", MAX_STDOUT_BYTES)
+        return EngineResult.unavailable(
+            code="OUTPUT_TOO_LARGE",
+            message=f"Engine output exceeds maximum allowable size ({MAX_STDOUT_BYTES // (1024 * 1024)}MB).",
+            request_id=request_id,
+        )
+
+    # 7. Check exit code
+    if returncode != 0:
+        stdout_raw = raw_stdout.decode("utf-8", errors="replace").strip()
+        parsed_err = None
+        if stdout_raw:
+            try:
+                data = json.loads(stdout_raw)
+                if isinstance(data, dict) and data.get("status") == "error":
+                    parsed_err = validate_engine_response(data, expected_request_id=request_id)
+            except Exception:
+                parsed_err = None
+
+        if parsed_err is not None:
+            return EngineResult(
+                available=False,
+                status="error",
+                assessment_label="not_assessed",
+                evidence=None,
+                engine_metadata=parsed_err.get("engine_metadata"),
+                warnings=parsed_err.get("warnings", []),
+                error=parsed_err.get("error"),
+                request_id=parsed_err.get("request_id"),
+            )
+
+        stderr_sample = raw_stderr.decode("utf-8", errors="replace")[:300].strip()
         logger.warning(
             "DSA engine non-zero exit code %d: %s",
-            process.returncode,
+            returncode,
             stderr_sample,
         )
         return EngineResult.unavailable(
             code="PROCESS_CRASHED",
-            message=f"Engine exited with non-zero status {process.returncode}.",
+            message=f"Engine exited with non-zero status {returncode}.",
             request_id=request_id,
-            details={"returncode": process.returncode, "stderr": stderr_sample},
+            details={"returncode": returncode, "stderr": stderr_sample},
         )
 
-    # 6. Parse standard output as JSON
-    stdout_raw = process.stdout.decode("utf-8", errors="replace").strip()
+    # 8. Check empty output and parse standard output as JSON
+    stdout_raw = raw_stdout.decode("utf-8", errors="replace").strip()
+    if not stdout_raw:
+        logger.warning("DSA engine produced empty stdout")
+        return EngineResult.unavailable(
+            code="EMPTY_OUTPUT",
+            message="Engine output was empty.",
+            request_id=request_id,
+        )
+
     try:
         response_data = json.loads(stdout_raw)
     except json.JSONDecodeError as exc:

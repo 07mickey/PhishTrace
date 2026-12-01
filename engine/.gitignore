@@ -1,0 +1,20 @@
+# C++ Build outputs and binaries
+build/
+bin/
+*.o
+*.obj
+*.d
+*.a
+*.lib
+*.dll
+*.so
+*.dylib
+*.exe
+
+# CMake generated files
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+Makefile
+CTestTestfile.cmake
+Testing/

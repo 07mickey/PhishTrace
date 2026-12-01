@@ -1,0 +1,33 @@
+# OS & Editor
+.DS_Store
+*.swp
+*.swo
+
+# Python & Virtualenvs
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+
+# Environment & Local Databases
+.env
+.env.*
+instance/
+*.db
+*.sqlite
+*.sqlite3
+
+# Node / Frontend Build
+frontend/node_modules/
+frontend/dist/
+
+# C++ Engine Build Artifacts
+engine/build/
+engine/bin/
+engine/Testing/
+
+# Local Backup Directories
+frontend-pre-redesign-backup/
+frontend-vanilla/

@@ -9,8 +9,11 @@ from __future__ import annotations
 import copy
 import json
 import math
+import os
 from pathlib import Path
 import subprocess
+import sys
+import time
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -18,6 +21,9 @@ import pytest
 from backend.services.dsa_engine_bridge import (
     DSAEngineSchemaError,
     EngineResult,
+    MAX_STDERR_BYTES,
+    MAX_STDOUT_BYTES,
+    _run_engine_subprocess,
     build_engine_request,
     invoke_dsa_engine,
     resolve_engine_path,
@@ -947,3 +953,406 @@ def test_resolve_engine_path_ignores_whitespace_env(monkeypatch):
     resolved = resolve_engine_path()
     assert resolved.name == "phishtrace_engine"
     assert str(resolved).endswith("phishtrace_engine")
+
+
+def test_invoke_dsa_engine_output_too_large(monkeypatch):
+    """Engine stdout exceeding 1MB limit is safely rejected."""
+    monkeypatch.setattr(Path, "is_file", lambda self: True)
+    huge_stdout = " " * (1024 * 1024 + 100)
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda *args, **kwargs: _make_mock_process(stdout=huge_stdout),
+    )
+    result = invoke_dsa_engine("https://example.com")
+    assert result.available is False
+    assert result.status == "unavailable"
+    assert result.error is not None
+    assert result.error["code"] == "OUTPUT_TOO_LARGE"
+
+
+def test_invoke_dsa_engine_empty_stdout(monkeypatch):
+    """Engine stdout producing only whitespace is rejected with EMPTY_OUTPUT."""
+    monkeypatch.setattr(Path, "is_file", lambda self: True)
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda *args, **kwargs: _make_mock_process(stdout="   \n"),
+    )
+    result = invoke_dsa_engine("https://example.com")
+    assert result.available is False
+    assert result.status == "unavailable"
+    assert result.error is not None
+    assert result.error["code"] == "EMPTY_OUTPUT"
+
+
+# ==============================================================================
+# PHASE 3.2 REGRESSION TESTS: SUBPROCESS SAFETY & ENGINE PATH HARDENING
+# ==============================================================================
+
+
+def _make_test_script(tmp_path: Path, python_body: str, filename: str = "fake_engine") -> Path:
+    """Create an executable POSIX shell wrapper running Python code.
+
+    Writing python code to a separate file and executing it preserves standard
+    input for the engine JSON request pipe while avoiding kernel shebang
+    splitting on virtualenv paths containing spaces.
+    """
+    py_path = tmp_path / f"{filename}.py"
+    py_path.write_text(python_body)
+    sh_path = tmp_path / f"{filename}.sh"
+    sh_content = f'#!/bin/sh\nexec "{sys.executable}" "{py_path}" "$@"\n'
+    sh_path.write_text(sh_content)
+    sh_path.chmod(0o755)
+    return sh_path
+
+
+def test_subprocess_stdout_within_limit(tmp_path):
+    """Subprocess with valid bounded output completes cleanly and produces EngineResult."""
+    body = """
+import sys, json
+data = json.load(sys.stdin)
+resp = {
+    "schema_version": "1.0",
+    "status": "ok",
+    "request_id": data.get("request_id"),
+    "evidence": {
+        "trie_matches": [],
+        "hash_table_lookup": {"matched": False, "target_type": None, "dataset_category": None, "matched_key": None},
+        "levenshtein_analysis": {"analyzed_domain": "example.com", "closest_candidate": None, "edit_distance": None, "similarity_ratio": None, "threshold_used": 2, "is_typosquat_candidate": False}
+    },
+    "engine_metadata": {"name": "TestEngine", "version": "1.0.0", "build": "test-build", "execution_time_ms": 0.5}
+}
+sys.stdout.write(json.dumps(resp))
+sys.stdout.flush()
+"""
+    script = _make_test_script(tmp_path, body)
+    result = invoke_dsa_engine(
+        "https://example.com",
+        engine_path=script,
+        request_id="req-clean-1",
+        timeout_seconds=5.0,
+    )
+    assert result.available is True
+    assert result.status == "ok"
+    assert result.request_id == "req-clean-1"
+    assert result.engine_metadata["name"] == "TestEngine"
+
+
+def test_subprocess_streaming_stdout_overflow_terminates_child(tmp_path):
+    """Child streaming stdout exceeding 1MB is terminated promptly during streaming and reaped."""
+    body = """
+import sys, time
+# Stream 3 MB of data
+chunk = "A" * 8192
+for _ in range(3 * 1024 * 1024 // 8192):
+    sys.stdout.write(chunk)
+    sys.stdout.flush()
+# If kill failed, sleep to prove kill happened promptly
+time.sleep(10)
+"""
+    script = _make_test_script(tmp_path, body)
+    start_t = time.monotonic()
+    result = invoke_dsa_engine("https://example.com", engine_path=script, timeout_seconds=4.0)
+    elapsed = time.monotonic() - start_t
+    assert result.available is False
+    assert result.status == "unavailable"
+    assert result.error is not None
+    assert result.error["code"] == "OUTPUT_TOO_LARGE"
+    # Child must be killed promptly on overflow without waiting for timeout (elapsed << 4.0s)
+    assert elapsed < 2.0
+
+
+def test_run_engine_subprocess_direct_overflow_reaps_child(tmp_path):
+    """_run_engine_subprocess directly terminates child, closes pipes, and reaps child."""
+    body = """
+import sys, time
+for _ in range(100):
+    sys.stdout.write("B" * 4096)
+    sys.stdout.flush()
+time.sleep(5)
+"""
+    script = _make_test_script(tmp_path, body)
+    returncode, stdout_bytes, stderr_bytes, timed_out, too_large = _run_engine_subprocess(
+        executable=script,
+        request_bytes=b"{}",
+        timeout_seconds=3.0,
+        max_stdout=1024,
+        max_stderr=1024,
+    )
+    assert too_large is True
+    assert timed_out is False
+    assert returncode != 0
+    # Process must have been killed and reaped, and memory buffer strictly bounded
+    assert len(stdout_bytes) <= 1024 + 8192
+
+
+def test_subprocess_bounded_stderr_drain_without_deadlock(tmp_path):
+    """Subprocess filling stderr with 200KB does not deadlock, and retained stderr is capped."""
+    body = """
+import sys, json
+# Write 200 KB to stderr (well above default 64KB OS pipe buffer)
+sys.stderr.write("E" * 200000)
+sys.stderr.flush()
+
+resp = {
+    "schema_version": "1.0",
+    "status": "ok",
+    "evidence": {
+        "trie_matches": [],
+        "hash_table_lookup": {"matched": False, "target_type": None, "dataset_category": None, "matched_key": None},
+        "levenshtein_analysis": {"analyzed_domain": "example.com", "closest_candidate": None, "edit_distance": None, "similarity_ratio": None, "threshold_used": 2, "is_typosquat_candidate": False}
+    },
+    "engine_metadata": {"name": "StderrEngine", "version": "1.0", "build": "test", "execution_time_ms": 0.1}
+}
+sys.stdout.write(json.dumps(resp))
+sys.stdout.flush()
+"""
+    script = _make_test_script(tmp_path, body)
+    returncode, stdout_bytes, stderr_bytes, timed_out, too_large = _run_engine_subprocess(
+        executable=script,
+        request_bytes=b"{}",
+        timeout_seconds=3.0,
+        max_stdout=MAX_STDOUT_BYTES,
+        max_stderr=MAX_STDERR_BYTES,
+    )
+    assert returncode == 0
+    assert timed_out is False
+    assert too_large is False
+    # Pipe did not deadlock, and retained stderr does not exceed MAX_STDERR_BYTES (64 KB)
+    assert len(stderr_bytes) == MAX_STDERR_BYTES
+
+    # Also verify invoke_dsa_engine succeeds
+    res = invoke_dsa_engine("https://example.com", engine_path=script)
+    assert res.available is True
+    assert res.status == "ok"
+
+
+def test_subprocess_timeout_reaps_child(tmp_path):
+    """Subprocess exceeding timeout deadline is terminated and reaped."""
+    body = """
+import time
+time.sleep(10)
+"""
+    script = _make_test_script(tmp_path, body)
+    start_t = time.monotonic()
+    result = invoke_dsa_engine("https://example.com", engine_path=script, timeout_seconds=0.2)
+    elapsed = time.monotonic() - start_t
+    assert result.available is False
+    assert result.status == "unavailable"
+    assert result.error is not None
+    assert result.error["code"] == "TIMEOUT"
+    assert elapsed < 1.5
+
+
+def test_subprocess_nonzero_exit_status(tmp_path):
+    """Subprocess exiting with non-zero status returns structured PROCESS_CRASHED."""
+    body = """
+import sys
+sys.stderr.write("Fatal crash during engine initialization\\n")
+sys.exit(42)
+"""
+    script = _make_test_script(tmp_path, body)
+    result = invoke_dsa_engine("https://example.com", engine_path=script)
+    assert result.available is False
+    assert result.status == "unavailable"
+    assert result.error["code"] == "PROCESS_CRASHED"
+    assert result.error["details"]["returncode"] == 42
+    assert "Fatal crash" in result.error["details"]["stderr"]
+
+
+def test_subprocess_empty_stdout_returns_error(tmp_path):
+    """Subprocess exiting cleanly with empty stdout returns EMPTY_OUTPUT."""
+    body = """
+import sys
+sys.exit(0)
+"""
+    script = _make_test_script(tmp_path, body)
+    result = invoke_dsa_engine("https://example.com", engine_path=script)
+    assert result.available is False
+    assert result.status == "unavailable"
+    assert result.error["code"] == "EMPTY_OUTPUT"
+
+
+def test_subprocess_malformed_json_returns_error(tmp_path):
+    """Subprocess outputting non-JSON text returns INVALID_JSON."""
+    body = """
+import sys
+sys.stdout.write("NOT_VALID_JSON{")
+sys.stdout.flush()
+"""
+    script = _make_test_script(tmp_path, body)
+    result = invoke_dsa_engine("https://example.com", engine_path=script)
+    assert result.available is False
+    assert result.status == "unavailable"
+    assert result.error["code"] == "INVALID_JSON"
+
+
+def test_subprocess_missing_executable_returns_error(tmp_path):
+    """Passing non-existent executable path returns ENGINE_NOT_FOUND."""
+    fake_path = tmp_path / "nonexistent_binary"
+    result = invoke_dsa_engine("https://example.com", engine_path=fake_path)
+    assert result.available is False
+    assert result.status == "unavailable"
+    assert result.error["code"] == "ENGINE_NOT_FOUND"
+
+
+def test_subprocess_valid_response_with_request_id(tmp_path):
+    """Valid engine response echoing request_id is correctly verified and returned."""
+    body = """
+import sys, json
+data = json.load(sys.stdin)
+resp = {
+    "schema_version": "1.0",
+    "status": "ok",
+    "request_id": data.get("request_id"),
+    "evidence": {
+        "trie_matches": [
+            {
+                "pattern": "paypal",
+                "category": "brand_name",
+                "matched_in": "hostname",
+                "start_index": 0,
+                "length": 6
+            }
+        ],
+        "hash_table_lookup": {"matched": False, "target_type": None, "dataset_category": None, "matched_key": None},
+        "levenshtein_analysis": {"analyzed_domain": "paypal.com", "closest_candidate": None, "edit_distance": None, "similarity_ratio": None, "threshold_used": 2, "is_typosquat_candidate": False}
+    },
+    "engine_metadata": {"name": "TestEngine", "version": "1.0.0", "build": "test-build", "execution_time_ms": 0.2}
+}
+sys.stdout.write(json.dumps(resp))
+sys.stdout.flush()
+"""
+    script = _make_test_script(tmp_path, body)
+    result = invoke_dsa_engine("https://paypal.com", engine_path=script, request_id="req-echo-99")
+    assert result.available is True
+    assert result.request_id == "req-echo-99"
+    assert len(result.evidence["trie_matches"]) == 1
+
+
+# ------------------------------------------------------------------------------
+# Engine Path Resolution Tests
+# ------------------------------------------------------------------------------
+
+
+def test_resolve_engine_path_precedence_explicit(tmp_path, monkeypatch):
+    """Configured path has absolute first priority over environment and candidates."""
+    explicit_file = tmp_path / "explicit_engine"
+    explicit_file.write_text("bin")
+    explicit_file.chmod(0o755)
+
+    env_file = tmp_path / "env_engine"
+    env_file.write_text("bin")
+    env_file.chmod(0o755)
+
+    monkeypatch.setenv("PHISHTRACE_ENGINE_PATH", str(env_file))
+
+    resolved = resolve_engine_path(configured_path=explicit_file)
+    assert resolved == explicit_file.resolve()
+
+
+def test_resolve_engine_path_precedence_env(tmp_path, monkeypatch):
+    """PHISHTRACE_ENGINE_PATH has priority over repository candidates when configured_path is None."""
+    env_file = tmp_path / "env_engine"
+    env_file.write_text("bin")
+    env_file.chmod(0o755)
+
+    monkeypatch.setenv("PHISHTRACE_ENGINE_PATH", str(env_file))
+
+    resolved = resolve_engine_path(configured_path=None)
+    assert resolved == env_file.resolve()
+
+
+def test_resolve_engine_path_prefers_build_over_bin(monkeypatch):
+    """When both build and bin candidates exist, engine/build/ is selected before engine/bin/."""
+    checked_paths: list[str] = []
+
+    def mock_is_file(path_obj: Path) -> bool:
+        str_p = str(path_obj)
+        checked_paths.append(str_p)
+        if "engine/build/phishtrace_engine" in str_p or "engine/bin/phishtrace_engine" in str_p:
+            return True
+        return False
+
+    monkeypatch.delenv("PHISHTRACE_ENGINE_PATH", raising=False)
+    monkeypatch.setattr(Path, "is_file", mock_is_file)
+    monkeypatch.setattr(Path, "resolve", lambda self: self)
+
+    resolved = resolve_engine_path()
+    assert "engine/build/phishtrace_engine" in str(resolved)
+    # Because engine/build/ was found first, candidate evaluation short-circuits before bin
+    assert any("engine/build" in p for p in checked_paths)
+    assert not any("engine/bin" in p for p in checked_paths)
+
+
+def test_resolve_engine_path_falls_back_to_bin_if_build_missing(monkeypatch):
+    """When engine/build/ does not exist, resolution cleanly falls back to engine/bin/."""
+    checked_paths: list[str] = []
+
+    def mock_is_file(path_obj: Path) -> bool:
+        str_p = str(path_obj)
+        checked_paths.append(str_p)
+        if "engine/build" in str_p:
+            return False  # build missing
+        if "engine/bin/phishtrace_engine" in str_p:
+            return True  # bin present
+        return False
+
+    monkeypatch.delenv("PHISHTRACE_ENGINE_PATH", raising=False)
+    monkeypatch.setattr(Path, "is_file", mock_is_file)
+    monkeypatch.setattr(Path, "resolve", lambda self: self)
+
+    resolved = resolve_engine_path()
+    assert "engine/bin/phishtrace_engine" in str(resolved)
+    # Both were checked, build before bin
+    build_idx = next(i for i, p in enumerate(checked_paths) if "engine/build" in p)
+    bin_idx = next(i for i, p in enumerate(checked_paths) if "engine/bin" in p)
+    assert build_idx < bin_idx
+
+
+def test_resolve_engine_path_symlink_resolution(tmp_path):
+    """Valid symlink to engine binary is successfully resolved to target."""
+    target_bin = tmp_path / "real_engine"
+    target_bin.write_text("binary")
+    target_bin.chmod(0o755)
+
+    symlink_bin = tmp_path / "symlink_engine"
+    symlink_bin.symlink_to(target_bin)
+
+    resolved = resolve_engine_path(configured_path=symlink_bin)
+    assert resolved == target_bin.resolve()
+
+
+def test_resolve_engine_path_ignores_whitespace_configured_path(monkeypatch):
+    """Whitespace-only configured_path is ignored and falls back to candidate discovery."""
+    monkeypatch.delenv("PHISHTRACE_ENGINE_PATH", raising=False)
+    resolved = resolve_engine_path(configured_path="   \t\n")
+    assert resolved.name == "phishtrace_engine"
+    assert "build" in str(resolved)
+
+
+def test_resolve_engine_path_no_unintended_cwd_selection(tmp_path, monkeypatch):
+    """An unrelated executable in cwd is not selected over repository build artifact."""
+    unrelated_exec = tmp_path / "phishtrace_engine"
+    unrelated_exec.write_text("unrelated")
+    unrelated_exec.chmod(0o755)
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("PHISHTRACE_ENGINE_PATH", raising=False)
+
+    resolved = resolve_engine_path()
+    # The resolved binary must not be the unrelated binary in tmp_path
+    assert resolved != unrelated_exec.resolve()
+
+
+def test_resolve_engine_path_missing_executable_behavior(monkeypatch):
+    """When no engine binary exists at all, returns default candidate for deterministic error."""
+    monkeypatch.delenv("PHISHTRACE_ENGINE_PATH", raising=False)
+    monkeypatch.setattr(Path, "is_file", lambda self: False)
+
+    resolved = resolve_engine_path()
+    assert resolved.name == "phishtrace_engine"
+    assert "engine/build/phishtrace_engine" in str(resolved)
+
+

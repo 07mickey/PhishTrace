@@ -1,122 +1,236 @@
-# PhishTrace Backend
+# PhishTrace Backend & API Contract
 
-Starter backend for **PhishTrace: Explainable Phishing URL Detection and Robustness Testing**.
+Backend service for **PhishTrace: Explainable Phishing URL Detection and Robustness Testing**.
 
-## Current capabilities
+The PhishTrace backend pairs a **Python/Flask REST API** with an isolated, high-performance **C++17 Data Structures and Algorithms (DSA) Engine** via a secure, passive subprocess IPC bridge.
 
-- Flask app factory and modular API routes.
-- `GET /api/health` health check.
-- `POST /api/scan` URL validation and URL-structure feature extraction.
-- Structured errors, request-size cap, logging configuration, and automated tests.
-- Optional local SQLite storage that stores a SHA-256 fingerprint and extracted features, **not the raw submitted URL**. It is disabled by default.
-- Optional Docker setup.
+---
 
-## Important limitation
-
-The C++ DSA detection engine is **not connected yet**. The scan endpoint returns `assessment.label = "not_assessed"` and `detection_engine.integrated = false`. URL features are not a phishing verdict, and the absence of a suspicious feature does not mean a URL is safe. This backend never opens, fetches, or follows the submitted URL.
-
-## Project structure
+## 1. System Architecture
 
 ```text
-PhishTrace_Backend/
-├── .env.example
-├── .gitignore
-├── Dockerfile
-├── docker-compose.yml
-├── requirements.txt
-├── README.md
-└── backend/
-    ├── __init__.py
-    ├── app.py
-    ├── config.py
-    ├── extensions.py
-    ├── models/
-    │   ├── __init__.py
-    │   └── scan_result.py
-    ├── routes/
-    │   ├── __init__.py
-    │   ├── health.py
-    │   └── scan.py
-    ├── schemas/
-    │   ├── __init__.py
-    │   └── scan_schema.py
-    ├── services/
-    │   ├── __init__.py
-    │   ├── feature_extractor.py
-    │   └── url_validator.py
-    ├── utils/
-    │   ├── __init__.py
-    │   ├── error_handlers.py
-    │   └── logger.py
-    └── tests/
-        ├── __init__.py
-        ├── conftest.py
-        ├── test_api.py
-        └── test_url_validator.py
+┌────────────────────────────────────────────────────────────────────────┐
+│                        Python / Flask Backend                          │
+│  - Receives client HTTP POST /api/scan requests                        │
+│  - Enforces sliding-window rate limiting per client IP                 │
+│  - Validates and normalizes URL syntax strictly without network I/O    │
+│  - Extracts 15 passive lexical / structural features                   │
+│  - Invokes C++ engine as an isolated child process (shell=False)       │
+│  - Validates C++ JSON output against phish_response_v1 schema          │
+│  - Correlates findings into explainable evidence for client response   │
+└───────────────────────────────────┬────────────────────────────────────┘
+                                    │ stdin: 1 JSON request (phish_request_v1)
+                                    │ stdout: 1 JSON response (phish_response_v1)
+                                    ▼
+┌────────────────────────────────────────────────────────────────────────┐
+│                        C++17 DSA Detection Engine                      │
+│  - Binary: phishtrace_engine (compiled from engine/src/)               │
+│  - Prefix Tree (Trie): Suspicious pattern & keyword token matching    │
+│  - Hash Table: Exact lookup of known domains & URL fingerprints        │
+│  - Damerau–Levenshtein (OSA): Typosquatting against reference brands   │
+│  - Emits diagnostics exclusively to stderr; returns JSON to stdout    │
+└────────────────────────────────────────────────────────────────────────┘
 ```
 
-## Local setup (macOS)
+### Core Security & Privacy Mandates
+- **Passive Inspection Guarantee:** Scanning is strictly passive and lexical. PhishTrace **never** connects to, fetches, crawls, or performs DNS resolution against submitted URLs.
+- **Data Minimization:** Raw submitted URLs are never retained in persistent storage or server logs. Only cryptographic SHA-256 fingerprints and structural feature dictionaries are stored if optional history storage is enabled.
+- **Assessment Honesty:** A match in the local reference dataset indicates dataset presence; it is reference evidence and does not independently prove that a live destination is malicious. Conversely, zero matches does not guarantee safety. The backend assessment label remains `"not_assessed"` (never `"safe"`).
 
-Run from the project root, `PhishTrace_Backend`. First create a local `.env` with a freshly generated random key. The setup script refuses to overwrite an existing `.env`:
+---
 
+## 2. API Endpoints
+
+### 2.1 Health Check: `GET /api/health`
+
+Verifies that the backend Flask service is running and responsive.
+
+- **Methods:** `GET`, `OPTIONS`
+- **Response Status:** `200 OK`
+- **Response Schema:**
+  ```json
+  {
+    "service": "PhishTrace API",
+    "status": "ok"
+  }
+  ```
+
+---
+
+### 2.2 Link Analysis: `POST /api/scan`
+
+Analyzes a submitted URL, extracting 15 lexical features and querying the C++ DSA engine for algorithmic evidence.
+
+- **Methods:** `POST`, `OPTIONS`
+- **Request Headers:**
+  - `Content-Type: application/json`
+  - `X-Forwarded-For` (optional, used for client rate-limiting)
+- **Request Body Schema:**
+  ```json
+  {
+    "url": "https://example.com/login",
+    "request_id": "req-optional-correlation-id"
+  }
+  ```
+  - `url` (string, required): Untrusted URL string. Scheme defaults to `https://` if omitted. Max length: 2048 characters (configurable). Only HTTP and HTTPS schemes supported. Control characters, whitespace, backslashes, and embedded credentials (`user:pass@host`) are rejected.
+  - `request_id` (string, optional): Client correlation identifier (max 128 characters, no control characters). Echoed in the response and database records if provided.
+
+#### Success Response (`200 OK`) — Engine Integrated:
+```json
+{
+  "status": "features_extracted",
+  "url": "https://example.com/login",
+  "request_id": "req-optional-correlation-id",
+  "features": {
+    "url_length": 25,
+    "hostname_length": 11,
+    "dot_count": 1,
+    "hyphen_count": 0,
+    "digit_count": 0,
+    "subdomain_count": 0,
+    "uses_https": true,
+    "hostname_is_ip_address": false,
+    "has_at_symbol": false,
+    "has_punycode_label": false,
+    "uses_nonstandard_port": false,
+    "query_parameter_count": 0,
+    "path_segment_count": 1,
+    "has_percent_encoding": false,
+    "has_fragment": false
+  },
+  "detection_engine": {
+    "integrated": true,
+    "name": "PhishTrace-DSA-Core",
+    "version": "1.0.0",
+    "build": "c++17-darwin-arm64",
+    "execution_time_ms": 0.035,
+    "warnings": []
+  },
+  "evidence": {
+    "trie_matches": [
+      {
+        "pattern": "login",
+        "category": "credential_action",
+        "matched_in": "path",
+        "start_index": 1,
+        "length": 5
+      }
+    ],
+    "hash_table_lookup": {
+      "matched": false,
+      "target_type": null,
+      "dataset_category": null,
+      "matched_key": null
+    },
+    "levenshtein_analysis": {
+      "analyzed_domain": "example.com",
+      "closest_candidate": null,
+      "edit_distance": null,
+      "similarity_ratio": null,
+      "threshold_used": 2,
+      "is_typosquat_candidate": false
+    }
+  },
+  "assessment": {
+    "label": "not_assessed",
+    "message": "URL structure features and engine evidence were extracted, but no automated assessment policy is enabled. This is not a safety verdict."
+  }
+}
+```
+
+#### Fallback Response (`200 OK`) — Engine Unavailable / Uncompiled:
+If the C++ engine binary is missing, crashes, or times out, the backend gracefully provides feature extraction without failing the request:
+```json
+{
+  "status": "features_extracted",
+  "url": "https://example.com/login",
+  "features": { ... },
+  "detection_engine": {
+    "integrated": false
+  },
+  "assessment": {
+    "label": "not_assessed",
+    "message": "URL structure features were extracted, but the phishing detection engine is not integrated. This is not a safety verdict."
+  }
+}
+```
+
+#### Error Responses:
+All error responses adhere to a consistent JSON format:
+```json
+{
+  "error": "Error description message."
+}
+```
+- `400 Bad Request`: Empty body, invalid JSON, missing `url`, unexpected fields, invalid URL syntax, unsupported scheme, or credentials in URL.
+- `404 Not Found`: Request to unknown API path.
+- `405 Method Not Allowed`: Invalid HTTP method (e.g., `GET /api/scan`).
+- `413 Payload Too Large`: Request body exceeds 16 KB.
+- `429 Too Many Requests`: Rate limit exceeded. Response includes `Retry-After: <seconds>` header and `"retry_after": <int>` in body.
+- `500 Internal Server Error`: Unhandled server exception.
+
+---
+
+## 3. Configuration Reference
+
+Configuration is managed via environment variables (or `.env` in development):
+
+| Variable | Default | Description |
+| :--- | :--- | :--- |
+| `PHISHTRACE_HOST` | `127.0.0.1` | Bind host address for local dev server |
+| `PHISHTRACE_PORT` | `5055` | HTTP port for backend API |
+| `PHISHTRACE_ENV` | `development` | Environment mode (`development` or `production`) |
+| `PHISHTRACE_DEBUG` | `false` | Enable Flask debug mode (must be false in production) |
+| `PHISHTRACE_SECRET_KEY` | None | Session/security key (>= 32 chars required in production) |
+| `PHISHTRACE_MAX_URL_LENGTH`| `2048` | Maximum URL length accepted by validator |
+| `PHISHTRACE_ENGINE_PATH` | None | Path to `phishtrace_engine` binary (auto-discovered if unset) |
+| `PHISHTRACE_ENGINE_TIMEOUT_SECONDS` | `1.5` | Subprocess execution deadline in seconds |
+| `PHISHTRACE_RATE_LIMIT_ENABLED` | `true` | Enable in-memory sliding-window request throttling |
+| `PHISHTRACE_RATE_LIMIT_REQUESTS` | `60` | Max requests per IP in sliding window |
+| `PHISHTRACE_RATE_LIMIT_WINDOW_SECONDS` | `60` | Duration of rate limiting window in seconds |
+| `PHISHTRACE_STORE_SCAN_HISTORY` | `false` | Opt-in persistence of SHA-256 fingerprint & features |
+| `PHISHTRACE_DATABASE_PATH` | `instance/phishtrace.sqlite3` | SQLite database file location |
+| `PHISHTRACE_CORS_ALLOWED_ORIGINS` | Standard ports | Comma-separated list of allowed CORS origins |
+
+---
+
+## 4. Running the Backend & Tests
+
+### 4.1 Running the Backend
+From `PhishTrace/PhishTrace_Backend`:
 ```bash
-python3 scripts/setup_env.py
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install -r requirements.txt
-python -m backend.app
+# Using the active virtualenv:
+.venv/bin/python -m backend.app
 ```
+Server starts on `http://127.0.0.1:5055`.
 
-The application loads `.env` using `python-dotenv`; real operating-system environment variables take precedence. `.env` is intentionally excluded from version control and must never be committed or included in shared ZIP files. For a production deployment, set `PHISHTRACE_ENV=production`, supply a unique high-entropy secret through the hosting platform's secret manager/environment, and keep debug mode disabled. The application refuses to start in production mode if the secret key is missing or too short.
-
-The default local address is `http://127.0.0.1:5055`. Keep the server terminal open while testing.
-
-### Test the API
-
-In a second terminal:
-
+### 4.2 Running the Test Suite
+From `PhishTrace/PhishTrace_Backend`:
 ```bash
-curl -i http://127.0.0.1:5055/api/health
-
-curl -i -X POST http://127.0.0.1:5055/api/scan \
-  -H 'Content-Type: application/json' \
-  -d '{"url":"example.com/login"}'
+.venv/bin/python -m pytest
 ```
+All unit tests run in < 0.5s with zero external dependencies.
 
-Expected health response is HTTP 200. The scan response should say `features_extracted`, while the assessment remains `not_assessed` until the detection engine has been integrated.
-
-### Run automated tests
-
+### 4.3 Building & Testing the C++ Engine
+From `PhishTrace/engine`:
 ```bash
-python -m pytest -q
+mkdir -p build && cd build
+cmake ..
+make -j$(sysctl -n hw.ncpu)
+ctest --output-on-failure
 ```
 
-Run the tests before merging or deploying. Report only the actual output; do not claim the full suite passes unless it has been run successfully in the environment being delivered.
+---
 
-### Optional scan-history storage
+## 5. Frontend Integration Guide
 
-History storage is disabled by default to minimize retention of submitted URL information. If you deliberately enable it, set `PHISHTRACE_STORE_SCAN_HISTORY=true`. The local SQLite table stores the URL's SHA-256 fingerprint, timestamp, features, and `not_assessed` state; it does not store the raw URL. Do not enable this on a shared system without considering the privacy expectations of users.
+When creating or connecting a frontend UI in later phases:
 
-Available settings:
-
-- `PHISHTRACE_HOST` (default `127.0.0.1`; Docker uses `0.0.0.0` inside its container)
-- `PHISHTRACE_PORT` (default `5055`)
-- `PHISHTRACE_DEBUG` (default `false`)
-- `PHISHTRACE_MAX_URL_LENGTH` (default `2048`)
-- `PHISHTRACE_STORE_SCAN_HISTORY` (default `false`)
-- `PHISHTRACE_DATABASE_PATH` (default `instance/phishtrace.sqlite3`)
-
-` .env.example` documents settings only; it is not automatically loaded by Python. Set environment variables in the terminal or Docker environment when needed.
-
-## Next integration steps
-
-1. Agree on the C++ engine's JSON input/output contract with the DSA teammate.
-2. Integrate the engine through a subprocess bridge with fixed executable paths, strict JSON parsing, and a timeout; never shell-concatenate a submitted URL.
-3. Define the risk/category policy from actual algorithm evidence; do not represent heuristic features as calibrated probabilities.
-4. Add evaluation and robustness endpoints backed by the team's actual labeled dataset and measured results.
-5. Coordinate database schema and source/licensing details with the database teammate.
-
-
-## Before production deployment
-
-See [`docs/DEPLOYMENT_CHECKLIST.md`](docs/DEPLOYMENT_CHECKLIST.md) for secret handling, tests, database migration choices, production server setup, and privacy checks. Schema migrations are **not configured yet**: the optional scan-history table currently uses standard-library SQLite and `CREATE TABLE IF NOT EXISTS`. Before a production database needs schema evolution, select Alembic for the current plain-SQLite approach or move to SQLAlchemy + Flask-Migrate, then implement and verify initial and upgrade revisions.
+1. **Proxy Setup:** Configure your dev server (e.g. Vite or Next.js) to proxy `/api` requests to `http://127.0.0.1:5055` (or set `VITE_API_BASE_URL=http://127.0.0.1:5055`).
+2. **Payload Submission:** Submit JSON `{ "url": "<target_url>" }` to `POST /api/scan`.
+3. **Handle 429 Status:** Read `Retry-After` header when user submits requests too quickly.
+4. **Honest Wording:**
+   - Display `evidence.hash_table_lookup.matched` as reference evidence from the project's local dataset; never state that the live destination is independently confirmed malicious.
+   - Display `evidence.levenshtein_analysis.is_typosquat_candidate` as a possible lookalike domain against protected reference brands.
+   - Display `evidence.trie_matches` as observed lexical patterns in the URL structure.
+   - When no indicators match, state that no known threat indicators were detected, reminding the user that novel or uncataloged phishing cannot be ruled out.

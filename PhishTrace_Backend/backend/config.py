@@ -63,5 +63,37 @@ class Config:
         str(PROJECT_ROOT / "instance" / "phishtrace.sqlite3"),
     )
     ENGINE_PATH = os.getenv("PHISHTRACE_ENGINE_PATH")
+    _candidate_data_dirs = [
+        PROJECT_ROOT.parent.parent / "c++" / "PhishTrace" / "dsa_engine" / "data",
+        PROJECT_ROOT.parent / "c++" / "PhishTrace" / "dsa_engine" / "data",
+        PROJECT_ROOT.parent / "dsa_engine" / "data",
+        PROJECT_ROOT.parent / "data" / "reference",
+    ]
+    _default_engine_data_dir = None
+    for _cand in _candidate_data_dirs:
+        if _cand.is_dir() and (
+            (_cand / "known_malicious.txt").is_file()
+            or (_cand / "reference_brands.txt").is_file()
+        ):
+            _default_engine_data_dir = _cand.resolve()
+            break
+
+    ENGINE_DATA_DIR = os.getenv(
+        "PHISHTRACE_DATA_DIR",
+        str(_default_engine_data_dir) if _default_engine_data_dir else None,
+    )
     ENGINE_TIMEOUT_SECONDS = _as_float(os.getenv("PHISHTRACE_ENGINE_TIMEOUT_SECONDS"), 1.5)
+    CORS_ALLOWED_ORIGINS = [
+        origin.strip()
+        for origin in os.getenv(
+            "PHISHTRACE_CORS_ALLOWED_ORIGINS",
+            "http://127.0.0.1:3000,http://localhost:3000,http://127.0.0.1:3001,http://localhost:3001,http://127.0.0.1:5000,http://localhost:5000,http://127.0.0.1:5055,http://localhost:5055,http://127.0.0.1:5173,http://localhost:5173,http://127.0.0.1:5500,http://localhost:5500,http://127.0.0.1:8000,http://localhost:8000,http://127.0.0.1:8080,http://localhost:8080,null",
+        ).split(",")
+        if origin.strip()
+    ]
+    RATE_LIMIT_ENABLED = _as_bool(os.getenv("PHISHTRACE_RATE_LIMIT_ENABLED"), True)
+    RATE_LIMIT_REQUESTS = _as_int(os.getenv("PHISHTRACE_RATE_LIMIT_REQUESTS"), 60)
+    RATE_LIMIT_WINDOW_SECONDS = _as_int(os.getenv("PHISHTRACE_RATE_LIMIT_WINDOW_SECONDS"), 60)
+    GUEST_SCAN_LIMIT = _as_int(os.getenv("PHISHTRACE_GUEST_SCAN_LIMIT"), 2)
+    GUEST_SESSION_TTL_SECONDS = _as_int(os.getenv("PHISHTRACE_GUEST_SESSION_TTL_SECONDS"), 7 * 24 * 60 * 60)
     JSON_SORT_KEYS = False
