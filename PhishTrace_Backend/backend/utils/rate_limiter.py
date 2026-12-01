@@ -89,3 +89,20 @@ class InMemoryRateLimiter:
 
 # Process-wide shared singleton instance
 rate_limiter = InMemoryRateLimiter()
+
+
+def get_client_ip() -> str:
+    """Resolve client IP safely for rate limiting.
+
+    Only trusts X-Forwarded-For when TRUST_PROXY_HEADERS is explicitly enabled,
+    preventing clients from spoofing rate-limit keys in direct/local deployments.
+    """
+    from flask import current_app, request
+
+    if current_app.config.get("TRUST_PROXY_HEADERS", False):
+        forwarded_for = request.headers.get("X-Forwarded-For")
+        if forwarded_for:
+            first_entry = forwarded_for.split(",")[0].strip()
+            if first_entry:
+                return first_entry
+    return request.remote_addr or "127.0.0.1"

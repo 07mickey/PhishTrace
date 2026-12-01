@@ -24,6 +24,11 @@ from backend.extensions import get_db
 GUEST_COOKIE_NAME = "pt_guest"
 
 
+class GuestStorageError(RuntimeError):
+    """Raised when persistent guest session storage is unavailable."""
+    pass
+
+
 def _get_serializer() -> URLSafeSerializer:
     secret = current_app.config.get("SECRET_KEY") or "local-development-only-not-for-production"
     return URLSafeSerializer(secret, salt="phishtrace-guest-session-v1")
@@ -108,14 +113,7 @@ def get_or_create_guest_session() -> Tuple[Dict[str, Any], bool]:
         }, True
     except (sqlite3.Error, OSError) as exc:
         current_app.logger.warning("Guest session storage unavailable: %s", exc)
-        return {
-            "guest_id": None,
-            "used": 0,
-            "limit": limit,
-            "remaining": limit,
-            "exhausted": False,
-            "expires_at": None,
-        }, False
+        raise GuestStorageError("Guest session storage is temporarily unavailable.") from exc
 
 
 def consume_guest_scan(guest_id: Optional[str]) -> Tuple[bool, Dict[str, Any]]:
@@ -158,7 +156,7 @@ def consume_guest_scan(guest_id: Optional[str]) -> Tuple[bool, Dict[str, Any]]:
         }
     except (sqlite3.Error, OSError) as exc:
         current_app.logger.warning("Failed to update guest session count: %s", exc)
-        return True, {"used": 0, "limit": limit, "remaining": limit, "exhausted": False}
+        raise GuestStorageError("Guest session storage is temporarily unavailable.") from exc
 
 
 def attach_guest_cookie(response, guest_id: str) -> None:

@@ -843,6 +843,7 @@ def test_rate_limiter_client_isolation():
         "RATE_LIMIT_ENABLED": True,
         "RATE_LIMIT_REQUESTS": 1,
         "RATE_LIMIT_WINDOW_SECONDS": 60,
+        "TRUST_PROXY_HEADERS": True,
     })
     client = test_app.test_client()
 
@@ -856,6 +857,27 @@ def test_rate_limiter_client_isolation():
     # Client B can still make its request
     resp_b1 = client.post("/api/scan", json={"url": "https://example.com/b"}, headers={"X-Forwarded-For": "10.0.0.2"})
     assert resp_b1.status_code == 200
+
+
+def test_rate_limiter_ignores_spoofed_x_forwarded_for_by_default():
+    """Without TRUST_PROXY_HEADERS=True, X-Forwarded-For cannot be spoofed to bypass rate limits."""
+    from backend.app import create_app
+
+    test_app = create_app({
+        "TESTING": True,
+        "DEBUG": False,
+        "RATE_LIMIT_ENABLED": True,
+        "RATE_LIMIT_REQUESTS": 1,
+        "RATE_LIMIT_WINDOW_SECONDS": 60,
+    })
+    client = test_app.test_client()
+
+    resp1 = client.post("/api/scan", json={"url": "https://example.com/a"}, headers={"X-Forwarded-For": "203.0.113.1"})
+    assert resp1.status_code == 200
+
+    # Spoofing a different X-Forwarded-For still hits the same remote_addr bucket
+    resp2 = client.post("/api/scan", json={"url": "https://example.com/b"}, headers={"X-Forwarded-For": "203.0.113.99"})
+    assert resp2.status_code == 429
 
 
 def test_passive_inspection_guarantee_never_contacts_network(client, monkeypatch):
@@ -890,12 +912,10 @@ def test_passive_inspection_guarantee_never_contacts_network(client, monkeypatch
     assert body["features"]["query_parameter_count"] == 1
 
 
-def test_scan_succeeds_even_when_database_is_unavailable(tmp_path):
-    """Scan endpoint returns normal results even if SQLite storage is down or unwritable."""
-    import sqlite3
+def test_scan_succeeds_even_when_database_is_unavailable(monkeypatch):
+    """Authenticated scan succeeds even if optional history persistence (SQLite) fails."""
     from backend.app import create_app
 
-    # Create app with history storage enabled but an inaccessible database directory
     app_with_broken_db = create_app({
         "TESTING": True,
         "DEBUG": False,
@@ -903,7 +923,13 @@ def test_scan_succeeds_even_when_database_is_unavailable(tmp_path):
         "DATABASE_PATH": "/dev/null/unwritable/db.sqlite3",
         "RATE_LIMIT_ENABLED": False,
     })
+    monkeypatch.setattr(
+        "backend.routes.scan.get_user_by_id",
+        lambda uid: {"id": 1, "username": "tester", "email": None},
+    )
     client = app_with_broken_db.test_client()
+    with client.session_transaction() as sess:
+        sess["user_id"] = 1
 
     response = client.post("/api/scan", json={"url": "https://example.com/db-fallback"})
     assert response.status_code == 200

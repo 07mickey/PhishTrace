@@ -19,7 +19,7 @@ from urllib.parse import parse_qsl, urlsplit, urlunsplit
 
 from flask import Blueprint, current_app, jsonify, request
 
-from backend.utils.rate_limiter import rate_limiter
+from backend.utils.rate_limiter import get_client_ip, rate_limiter
 
 assistant_bp = Blueprint("assistant", __name__)
 
@@ -215,14 +215,7 @@ def assistant_chat():
 
     # Rate limiting check
     if current_app.config.get("RATE_LIMIT_ENABLED", True):
-        forwarded_for = request.headers.get("X-Forwarded-For")
-        client_ip = ""
-        if forwarded_for:
-            first_entry = forwarded_for.split(",")[0].strip()
-            if first_entry:
-                client_ip = first_entry
-        if not client_ip:
-            client_ip = request.remote_addr or "127.0.0.1"
+        client_ip = get_client_ip()
         limit = current_app.config.get("RATE_LIMIT_REQUESTS", 60)
         window = current_app.config.get("RATE_LIMIT_WINDOW_SECONDS", 60)
         allowed, retry_after = rate_limiter.is_allowed(

@@ -20,13 +20,14 @@ from backend.services.assessment_service import assess_url
 from backend.services.dsa_engine_bridge import EngineResult, invoke_dsa_engine
 from backend.services.feature_extractor import extract_url_features
 from backend.services.guest_service import (
+    GuestStorageError,
     attach_guest_cookie,
     consume_guest_scan,
     get_or_create_guest_session,
 )
 from backend.services.url_validator import validate_and_normalize_url
 from backend.services.user_service import get_user_by_id
-from backend.utils.rate_limiter import rate_limiter
+from backend.utils.rate_limiter import get_client_ip, rate_limiter
 
 scan_bp = Blueprint("scan", __name__)
 
@@ -37,14 +38,7 @@ def scan_url():
         return "", 204
 
     if current_app.config.get("RATE_LIMIT_ENABLED", True):
-        forwarded_for = request.headers.get("X-Forwarded-For")
-        client_ip = ""
-        if forwarded_for:
-            first_entry = forwarded_for.split(",")[0].strip()
-            if first_entry:
-                client_ip = first_entry
-        if not client_ip:
-            client_ip = request.remote_addr or "127.0.0.1"
+        client_ip = get_client_ip()
         limit = current_app.config.get("RATE_LIMIT_REQUESTS", 60)
         window = current_app.config.get("RATE_LIMIT_WINDOW_SECONDS", 60)
         allowed, retry_after = rate_limiter.is_allowed(client_ip, limit=limit, window_seconds=window)
@@ -75,7 +69,13 @@ def scan_url():
     guest_session = None
     should_set_guest_cookie = False
     if authenticated_user is None:
-        guest_session, should_set_guest_cookie = get_or_create_guest_session()
+        try:
+            guest_session, should_set_guest_cookie = get_or_create_guest_session()
+        except GuestStorageError:
+            return jsonify({
+                "error": "Guest session verification is temporarily unavailable. Please try again or sign in.",
+                "code": "GUEST_STORAGE_UNAVAILABLE",
+            }), 503
         if guest_session["exhausted"]:
             resp = jsonify({
                 "error": "Your two free investigations are complete. Sign in or create an account to continue investigating suspicious URLs.",
@@ -137,7 +137,13 @@ def scan_url():
                 engine_result.available and assessment.label != "not_assessed"
             )
             if completed_successfully:
-                allowed, guest_usage_info = consume_guest_scan(guest_session["guest_id"])
+                try:
+                    allowed, guest_usage_info = consume_guest_scan(guest_session["guest_id"])
+                except GuestStorageError:
+                    return jsonify({
+                        "error": "Guest session verification is temporarily unavailable. Please try again or sign in.",
+                        "code": "GUEST_STORAGE_UNAVAILABLE",
+                    }), 503
                 if not allowed:
                     resp = jsonify({
                         "error": "Your two free investigations are complete. Sign in or create an account to continue investigating suspicious URLs.",

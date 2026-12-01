@@ -19,21 +19,13 @@ from backend.services.user_service import (
     get_user_by_id,
 )
 from backend.services.guest_service import (
+    GuestStorageError,
     attach_guest_cookie,
     get_or_create_guest_session,
 )
-from backend.utils.rate_limiter import rate_limiter
+from backend.utils.rate_limiter import get_client_ip, rate_limiter
 
 auth_bp = Blueprint("auth", __name__)
-
-
-def _get_client_ip() -> str:
-    forwarded_for = request.headers.get("X-Forwarded-For")
-    if forwarded_for:
-        first = forwarded_for.split(",")[0].strip()
-        if first:
-            return first
-    return request.remote_addr or "127.0.0.1"
 
 
 @auth_bp.route("/api/auth/register", methods=["POST", "OPTIONS"])
@@ -43,7 +35,7 @@ def register():
 
     # Rate limiting: 10 registrations per 60 seconds per IP
     if current_app.config.get("RATE_LIMIT_ENABLED", True):
-        client_ip = _get_client_ip()
+        client_ip = get_client_ip()
         allowed, retry_after = rate_limiter.is_allowed(
             f"auth_reg_{client_ip}", limit=10, window_seconds=60
         )
@@ -97,7 +89,7 @@ def login():
 
     # Rate limiting: 10 login attempts per 60 seconds per IP to mitigate brute force
     if current_app.config.get("RATE_LIMIT_ENABLED", True):
-        client_ip = _get_client_ip()
+        client_ip = get_client_ip()
         allowed, retry_after = rate_limiter.is_allowed(
             f"auth_login_{client_ip}", limit=10, window_seconds=60
         )
@@ -161,21 +153,29 @@ def get_current_user():
         session.clear()
 
     if not user:
-        guest_session, should_set_cookie = get_or_create_guest_session()
-        resp = jsonify({
-            "authenticated": False,
-            "user": None,
-            "guest_usage": {
-                "used": guest_session["used"],
-                "limit": guest_session["limit"],
-                "remaining": guest_session["remaining"],
-                "exhausted": guest_session["exhausted"],
-            },
-        })
-        resp.status_code = 200
-        if should_set_cookie:
-            attach_guest_cookie(resp, guest_session["guest_id"])
-        return resp
+        try:
+            guest_session, should_set_cookie = get_or_create_guest_session()
+            resp = jsonify({
+                "authenticated": False,
+                "user": None,
+                "guest_usage": {
+                    "used": guest_session["used"],
+                    "limit": guest_session["limit"],
+                    "remaining": guest_session["remaining"],
+                    "exhausted": guest_session["exhausted"],
+                },
+            })
+            resp.status_code = 200
+            if should_set_cookie:
+                attach_guest_cookie(resp, guest_session["guest_id"])
+            return resp
+        except GuestStorageError:
+            return jsonify({
+                "authenticated": False,
+                "user": None,
+                "guest_usage": None,
+                "storage_unavailable": True,
+            }), 200
 
     return jsonify({
         "authenticated": True,

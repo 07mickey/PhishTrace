@@ -180,3 +180,20 @@ def test_init_db_migrates_existing_db_with_guest_sessions(tmp_path):
     tables = {r[0] for r in conn2.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
     conn2.close()
     assert "guest_sessions" in tables
+
+
+def test_guest_scan_fails_closed_when_sqlite_unavailable():
+    """Anonymous guest scans must fail closed (HTTP 503) when guest DB storage is unavailable."""
+    broken_app = create_app({
+        "TESTING": True,
+        "DEBUG": False,
+        "DATABASE_PATH": "/dev/null/unwritable/guest.sqlite3",
+        "RATE_LIMIT_ENABLED": False,
+        "GUEST_SCAN_LIMIT": 2,
+    })
+    c = broken_app.test_client()
+
+    res = c.post("/api/scan", json={"url": "https://example.com/a"})
+    assert res.status_code == 503
+    body = res.get_json()
+    assert body["code"] == "GUEST_STORAGE_UNAVAILABLE"
