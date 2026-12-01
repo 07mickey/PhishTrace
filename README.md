@@ -130,3 +130,9 @@ npx vite --port 3000 --host 127.0.0.1
 ## Disclaimer
 
 PhishTrace is an educational and research URL forensics tool. Its results are not a security guarantee and should not replace browser protections or independent verification before trusting a link.
+
+---
+
+## License
+
+This project is licensed under the MIT License. See the [LICENSE](LICENSE) file for details.
