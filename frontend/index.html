@@ -1,0 +1,337 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="referrer" content="strict-origin-when-cross-origin" />
+  <!-- Fallback CSP for static file viewing; frame-ancestors, X-Frame-Options, X-Content-Type-Options, and Permissions-Policy are enforced via HTTP response headers -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' http://127.0.0.1:* http://localhost:*; object-src 'none'; base-uri 'self';" />
+  <meta name="description" content="PhishTrace — Check suspicious links for warning signs without visiting them." />
+  <title>PhishTrace — Check Suspicious Links</title>
+  <link rel="icon" type="image/png" href="/favicon.png" />
+  <script src="/theme-init.js"></script>
+  <link rel="stylesheet" href="./src/css/style.css" />
+  <link rel="stylesheet" href="./src/css/responsive.css" />
+</head>
+<body>
+  <a href="#main-content" class="skip-to-content">Skip to link checker</a>
+
+  <!-- Top Application Navbar -->
+  <header class="app-navbar">
+    <div class="nav-inner-container">
+      <a href="#" class="brand-identity" id="logo-brand-link" aria-label="PhishTrace Home">
+        <span class="brand-logo-frame">
+          <img
+            src="./src/assets/phishtrace-logo.png"
+            alt="PhishTrace Official Logo"
+            class="brand-logo-img"
+            width="430"
+            height="320"
+          />
+        </span>
+      </a>
+
+      <!-- Primary Navigation Tabs -->
+      <nav class="nav-tabs-list" role="tablist" aria-label="Primary Navigation">
+        <button type="button" class="nav-link-btn active" data-view="scanner" role="tab" aria-selected="true">Investigate</button>
+        <button type="button" class="nav-link-btn" data-view="history" role="tab" aria-selected="false">History</button>
+        <button type="button" class="nav-link-btn" data-view="learn" role="tab" aria-selected="false">Algorithms</button>
+        <button type="button" class="nav-link-btn" data-view="about" role="tab" aria-selected="false">Methodology &amp; Legal</button>
+      </nav>
+
+      <!-- Right Controls: Account Status, API Health & Theme Switch -->
+      <div class="nav-right-controls">
+        <div id="header-auth-container" class="header-auth-group"></div>
+        <div class="api-status-badge status-offline" id="api-status-indicator" title="Checking Flask backend connection...">
+          <span class="status-dot-indicator" aria-hidden="true"></span>
+          <span id="api-status-text">Connecting...</span>
+        </div>
+        <button type="button" class="btn-theme-switch" id="theme-toggle-btn" title="Toggle Theme" aria-label="Toggle Light and Dark Mode">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main View Container -->
+  <main class="app-main-layout" id="main-content">
+    <!-- View 1: Editorial 3D-First Investigation Homepage (Default) -->
+    <section class="app-view-panel active" id="view-scanner">
+      <!-- SECTION 1: HERO (Header -> Headline -> Description -> 3D Model -> URL Finder) -->
+      <div class="editorial-hero-section">
+        <div class="hero-header-copy">
+          <p class="hero-eyebrow-tag">CHECK LINKS WITHOUT OPENING THEM</p>
+          <h1 class="hero-title">Don&rsquo;t trust every link.<br />Investigate it.</h1>
+          <p class="hero-lead">
+            Check suspicious links for warning signs and see why a website address might be risky&mdash;without ever visiting it.
+          </p>
+        </div>
+
+        <div
+          class="telemetry-viewport hero-three-viewport"
+          id="three-scene-container"
+          tabindex="0"
+          role="img"
+          aria-label="Interactive 3D PhishTrace Visualization"
+        ></div>
+
+        <!-- URL Investigation Finder Directly Below Model -->
+        <div class="hero-url-finder" id="investigate-section">
+          <form class="scanner-input-form" id="scan-form" novalidate>
+            <label for="scanner-url-input" class="sr-only">Web link to check</label>
+            <div class="form-action-row">
+              <div class="url-input-container">
+                <span class="url-input-prefix" aria-hidden="true">URL</span>
+                <input
+                  type="text"
+                  id="scanner-url-input"
+                  class="url-input-field"
+                  placeholder="Paste a link to check (for example, https://example.com/login)"
+                  autocomplete="off"
+                  spellcheck="false"
+                  required
+                />
+                <button type="button" class="btn-paste-clipboard" id="btn-paste-clipboard" title="Paste link from clipboard">
+                  Paste
+                </button>
+              </div>
+              <button type="submit" class="btn-primary" id="scanner-submit-btn">
+                <span class="btn-text">Check Link</span>
+              </button>
+            </div>
+
+            <!-- Quick Samples -->
+            <div class="quick-samples-bar" aria-label="Example links to test">
+              <span class="samples-label">Try an example:</span>
+              <button type="button" class="quick-sample-pill" data-url="https://bad-indicator.test/auth/login.html">
+                bad-indicator.test
+              </button>
+              <button type="button" class="quick-sample-pill" data-url="https://apxe-bank.test/verify">
+                apxe-bank.test
+              </button>
+              <button type="button" class="quick-sample-pill" data-url="https://example.com/about">
+                example.com/about
+              </button>
+            </div>
+
+            <!-- Subtle Guest Allowance Indicator -->
+            <div class="guest-quota-line" id="guest-quota-line" aria-live="polite"></div>
+          </form>
+
+          <!-- Guest Limit Reached Gate -->
+          <div class="guest-lock-banner" id="guest-lock-banner" role="region" aria-label="Sign in to continue" style="display: none;">
+            <div class="guest-lock-copy">
+              <h4>You&rsquo;ve used your two free guest checks.</h4>
+              <p>Sign in or create a free account to keep checking links.</p>
+            </div>
+            <div class="guest-lock-actions">
+              <button type="button" class="btn-primary btn-sm" id="btn-guest-lock-signin">Sign In</button>
+              <button type="button" class="btn-auth-trigger" id="btn-guest-lock-register">Create Account</button>
+            </div>
+          </div>
+
+          <!-- Error Alert Banner -->
+          <div class="scanner-alert-banner" id="scanner-error-banner" role="alert" style="display: none;">
+            <span class="alert-label">CHECK INPUT</span>
+            <span id="scanner-error-text"></span>
+          </div>
+
+          <!-- Visible Scanning State -->
+          <div class="scanner-loading-card" id="scanner-loading-indicator" style="display: none;" aria-live="polite">
+            <div class="spinner-ring" aria-hidden="true"></div>
+            <div class="loading-copy-wrap">
+              <h4>Checking link structure and warning signs&hellip;</h4>
+              <p class="text-subtle">Inspecting the web address locally using our C++17 detection engine&mdash;no connection is made to the site.</p>
+              <div class="pt-scan-progress-track" aria-hidden="true">
+                <div class="pt-scan-progress-bar"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- SECTION 3: Explainable Investigation Results -->
+      <div id="scanner-results-container" aria-live="polite"></div>
+
+      <!-- SECTION 2: HOW PHISHTRACE WORKS (Editorial Numbered Workflow) -->
+      <section class="how-it-works-section" aria-labelledby="how-works-heading">
+        <div class="how-works-intro">
+          <p class="hero-eyebrow-tag">HOW IT WORKS</p>
+          <h2 class="how-works-heading" id="how-works-heading">How PhishTrace checks a link</h2>
+          <p class="how-works-lead">
+            Every link goes through three quick checks on our server without ever opening or visiting the website.
+          </p>
+        </div>
+
+        <ol class="editorial-steps-list">
+          <li class="editorial-step-row">
+            <span class="step-index" aria-hidden="true">01</span>
+            <div class="step-content">
+              <h3>Reading the web address</h3>
+              <p>
+                Looks closely at the link&rsquo;s text and structure&mdash;such as its length, extra subdomains, raw IP addresses, unusual port numbers, disguised characters (Punycode), and encoded symbols.
+              </p>
+            </div>
+          </li>
+          <li class="editorial-step-row">
+            <span class="step-index" aria-hidden="true">02</span>
+            <div class="step-content">
+              <h3>Running three detection checks</h3>
+              <p>
+                Tests the link inside an isolated C++17 engine using three methods: finding suspicious words in a link (Trie), checking known bad-link lists (Hash Table), and measuring how closely a website name resembles a known brand (Optimal String Alignment, or OSA).
+              </p>
+            </div>
+          </li>
+          <li class="editorial-step-row">
+            <span class="step-index" aria-hidden="true">03</span>
+            <div class="step-content">
+              <h3>Giving a clear, honest result</h3>
+              <p>
+                Shows one of four clear outcomes&mdash;Phishing, Suspicious, No Threat Indicators Found, or Not Assessed&mdash;along with what triggered it, what couldn&rsquo;t be checked, and what to do next.
+              </p>
+            </div>
+          </li>
+        </ol>
+      </section>
+    </section>
+
+    <!-- View 2: History & Compare -->
+    <section class="app-view-panel" id="view-history"></section>
+
+    <!-- View 3: Algorithms & Awareness -->
+    <section class="app-view-panel" id="view-learn"></section>
+
+    <!-- View 4: Methodology, Privacy & Terms -->
+    <section class="app-view-panel" id="view-about"></section>
+  </main>
+
+  <!-- Application Footer -->
+  <footer class="app-footer-bar">
+    <div class="footer-inner-content">
+      <div class="footer-meta-group">
+        <span class="footer-brand-badge">
+          <img
+            src="./src/assets/phishtrace-logo.png"
+            alt="PhishTrace"
+            class="footer-logo-img"
+            width="430"
+            height="320"
+          />
+        </span>
+        <span><strong>PhishTrace</strong></span>
+        <span aria-hidden="true">/</span>
+        <span>Check Links Without Visiting Them</span>
+        <span aria-hidden="true">/</span>
+        <span>C++17 Link Analysis</span>
+      </div>
+      <div class="footer-links-group">
+        <button type="button" class="footer-link-btn" data-about-tab="privacy">Privacy Policy</button>
+        <button type="button" class="footer-link-btn" data-about-tab="terms">Terms &amp; Limitations</button>
+      </div>
+    </div>
+  </footer>
+
+  <!-- Authentication & Guest Welcome Modal -->
+  <div class="auth-modal-backdrop" id="auth-modal" aria-hidden="true" role="dialog" aria-modal="true" aria-labelledby="auth-modal-title">
+    <div class="auth-modal-card">
+      <button type="button" class="auth-modal-close-btn" id="auth-modal-close-btn" aria-label="Close dialog">&times;</button>
+
+      <div class="auth-modal-header">
+        <div class="auth-brand-badge">
+          <img
+            src="./src/assets/phishtrace-logo.png"
+            alt="PhishTrace"
+            class="auth-modal-logo"
+            width="430"
+            height="320"
+          />
+        </div>
+        <h2 id="auth-modal-title" class="auth-headline">Sign In or Continue as Guest</h2>
+        <p class="auth-subtitle">
+          Sign in to your account, create a new one, or continue as a guest (your history stays on this device).
+        </p>
+      </div>
+
+      <!-- Tab Switcher: Sign In vs Create Account -->
+      <div class="auth-tabs-nav" role="tablist">
+        <button type="button" class="auth-tab-btn active" id="tab-btn-login" role="tab" aria-selected="true">Sign In</button>
+        <button type="button" class="auth-tab-btn" id="tab-btn-register" role="tab" aria-selected="false">Create Account</button>
+      </div>
+
+      <!-- Form 1: Sign In -->
+      <form class="auth-form-body" id="form-auth-login">
+        <div class="auth-form-field">
+          <label for="auth-login-identifier">Username or Email</label>
+          <input type="text" id="auth-login-identifier" class="auth-input-field" placeholder="Enter username or email" autocomplete="username" required />
+        </div>
+
+        <div class="auth-form-field">
+          <label for="auth-login-password">Password</label>
+          <div class="password-input-wrapper">
+            <input type="password" id="auth-login-password" class="auth-input-field" placeholder="Enter your password" autocomplete="current-password" required />
+            <button type="button" class="btn-toggle-password-visibility" data-target-input="auth-login-password" aria-label="Show password">Show</button>
+          </div>
+        </div>
+
+        <div class="auth-error-banner" id="auth-login-error-banner" style="display: none;">
+          <span id="auth-login-error-text"></span>
+        </div>
+
+        <button type="submit" class="btn-primary auth-submit-btn" id="auth-login-submit-btn">
+          <span class="btn-text">Sign In</span>
+        </button>
+
+        <div class="auth-divider">
+          <span>or</span>
+        </div>
+
+        <button type="button" class="btn-outline-guest btn-continue-guest">
+          <span>Continue as Guest</span>
+          <small class="guest-btn-hint">No account required. History stays local in your browser.</small>
+        </button>
+      </form>
+
+      <!-- Form 2: Register -->
+      <form class="auth-form-body" id="form-auth-register" style="display: none;">
+        <div class="auth-form-field">
+          <label for="auth-reg-username">Username <span class="field-hint">(3–30 letters or numbers)</span></label>
+          <input type="text" id="auth-reg-username" class="auth-input-field" placeholder="Choose a username" autocomplete="username" required />
+        </div>
+
+        <div class="auth-form-field">
+          <label for="auth-reg-email">Email <span class="field-hint">(Optional)</span></label>
+          <input type="email" id="auth-reg-email" class="auth-input-field" placeholder="you@example.com" autocomplete="email" />
+        </div>
+
+        <div class="auth-form-field">
+          <label for="auth-reg-password">Password <span class="field-hint">(Minimum 8 characters)</span></label>
+          <div class="password-input-wrapper">
+            <input type="password" id="auth-reg-password" class="auth-input-field" placeholder="Create a strong password" autocomplete="new-password" required />
+            <button type="button" class="btn-toggle-password-visibility" data-target-input="auth-reg-password" aria-label="Show password">Show</button>
+          </div>
+        </div>
+
+        <div class="auth-error-banner" id="auth-register-error-banner" style="display: none;">
+          <span id="auth-register-error-text"></span>
+        </div>
+
+        <button type="submit" class="btn-primary auth-submit-btn" id="auth-reg-submit-btn">
+          <span class="btn-text">Create Account</span>
+        </button>
+
+        <div class="auth-divider">
+          <span>or</span>
+        </div>
+
+        <button type="button" class="btn-outline-guest btn-continue-guest">
+          <span>Continue as Guest</span>
+          <small class="guest-btn-hint">No account required. History stays local in your browser.</small>
+        </button>
+      </form>
+    </div>
+  </div>
+
+  <!-- Application Entry Point -->
+  <script type="module" src="./src/js/main.js"></script>
+</body>
+</html>

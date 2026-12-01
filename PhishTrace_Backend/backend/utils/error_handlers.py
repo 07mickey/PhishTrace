@@ -21,5 +21,10 @@ def register_error_handlers(app) -> None:
 
     @app.errorhandler(500)
     def internal_error(_error):
-        app.logger.exception("Unhandled application error")
+        app.logger.exception("Unhandled application error: %s", _error)
+        return jsonify({"error": "An internal server error occurred."}), 500
+
+    @app.errorhandler(Exception)
+    def unhandled_exception(error):
+        app.logger.exception("Unhandled application exception: %s", error)
         return jsonify({"error": "An internal server error occurred."}), 500

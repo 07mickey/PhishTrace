@@ -1,0 +1,189 @@
+/**
+ * PhishTrace Responsive Breakpoints
+ * Adapts the investigation workspace, Three.js viewport, and evidence grids
+ * across Desktop, Laptop, Tablet, and Mobile viewports.
+ */
+
+@media (max-width: 1080px) {
+  .hero-three-viewport,
+  .telemetry-viewport {
+    height: 320px;
+  }
+
+  .dsa-three-cards-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .verdict-guide-grid {
+    grid-template-columns: repeat(2, 1fr);
+  }
+
+  .benchmark-metrics-grid {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+
+@media (max-width: 820px) {
+  .nav-inner-container {
+    flex-wrap: wrap;
+    padding: 10px 16px;
+    gap: 12px;
+  }
+
+  .nav-tabs-list {
+    order: 3;
+    width: 100%;
+    overflow-x: auto;
+    padding-top: 6px;
+    border-top: 1px solid var(--border-subtle);
+  }
+
+  .nav-link-btn {
+    flex: 1;
+    text-align: center;
+    white-space: nowrap;
+    min-height: 40px;
+  }
+
+  .evidence-split-grid,
+  .features-two-columns,
+  .playground-split-grid,
+  .principles-quad-grid,
+  .lab-form-grid,
+  .lab-metrics-strip,
+  .trie-layout-grid,
+  .link-info-grid {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+
+@media (max-width: 768px) {
+  .link-info-grid {
+    grid-template-columns: 1fr;
+  }
+
+  /* Responsive stacked Scan History cards on mobile */
+  .table-scroll-container {
+    border: none;
+    background: transparent;
+  }
+
+  .history-data-table thead {
+    display: none;
+  }
+
+  .history-data-table,
+  .history-data-table tbody,
+  .history-data-table tr,
+  .history-data-table td {
+    display: block;
+    width: 100%;
+  }
+
+  .history-data-table tr.history-row {
+    margin-bottom: 12px;
+    padding: 14px;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md);
+    background: var(--bg-surface);
+  }
+
+  .history-data-table tr.history-row.row-active {
+    border-color: var(--accent-primary);
+    background: var(--bg-inset);
+  }
+
+  .history-data-table td {
+    padding: 6px 0;
+    border-bottom: none;
+    text-align: left !important;
+    max-width: none;
+    white-space: normal;
+  }
+
+  .history-data-table td.table-url-cell {
+    max-width: 100%;
+    word-break: break-all;
+    padding-bottom: 8px;
+    border-bottom: 1px solid var(--border-subtle);
+    margin-bottom: 4px;
+  }
+
+  .history-data-table td[data-label]:not(.table-url-cell)::before {
+    content: attr(data-label) ': ';
+    font-size: 0.74rem;
+    font-weight: 700;
+    color: var(--text-muted);
+    margin-right: 6px;
+  }
+
+  .history-action-group {
+    justify-content: flex-start;
+    margin-top: 4px;
+  }
+}
+
+@media (max-width: 580px) {
+  .app-main-layout {
+    padding: 16px 14px 36px;
+  }
+
+  .editorial-hero-section {
+    padding: 10px 0 4px;
+  }
+
+  .hero-title {
+    font-size: 1.85rem;
+  }
+
+  .results-panel {
+    padding: 18px;
+  }
+
+  .editorial-step-row {
+    grid-template-columns: 1fr;
+    gap: 8px;
+    padding: 18px 0;
+  }
+
+  .form-action-row {
+    flex-direction: column;
+  }
+
+  .btn-primary {
+    width: 100%;
+    min-height: 46px;
+  }
+
+  .hero-three-viewport,
+  .telemetry-viewport {
+    height: 260px;
+  }
+
+  .verdict-guide-grid,
+  .benchmark-metrics-grid,
+  .slide-dsa-trio,
+  .slide-verdict-matrix {
+    grid-template-columns: 1fr;
+  }
+
+  .bench-bar-row {
+    grid-template-columns: 1fr 48px;
+  }
+
+  .bench-bar-label {
+    grid-column: 1 / -1;
+  }
+
+  .nav-right-controls {
+    gap: 6px;
+  }
+
+  .api-status-badge {
+    display: none;
+  }
+
+  .brand-logo-img {
+    height: 28px;
+  }
+}

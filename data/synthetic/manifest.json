@@ -1,0 +1,50 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "manifest_schema_version": "1.0",
+  "dataset_name": "PhishTrace Synthetic Algorithmic Test Fixtures Suite",
+  "dataset_version": "1.0.0",
+  "source_name": "PhishTrace Member 3 (Dataset Engineering & Quality Assurance)",
+  "source_url": "https://github.com/07mickey/PhishTrace",
+  "license_or_reuse_status": "MIT / Academic Research Project Only",
+  "retrieval_date": "2026-10-21T05:50:16Z",
+  "date_notes": "Timestamp corresponds to Git commit 2d1f201 which finalized and committed the authoritative synthetic fixtures suite.",
+  "record_count": 73,
+  "record_count_notes": "Total 73 data rows across 4 synthetic CSV files excluding header rows: detector_cases (20), hash_indicators (5), reference_domains (10), trie_vocabulary (38).",
+  "checksum_algorithm": "sha256",
+  "schema_version": "1.0",
+  "normalization_version": "1.0",
+  "operational_scope": "strictly_synthetic_testing_fixtures",
+  "files": [
+    {
+      "filename": "detector_cases.csv",
+      "data_rows": 20,
+      "sha256": "7405eac742323b90b65268f42d9443b44dadaa7217cfbf96032fa97dc1d45f6e",
+      "purpose": "Unit and integration test cases covering exact matches, non-matches, typosquats, Trie categories, and pre-engine input validation."
+    },
+    {
+      "filename": "hash_indicators.csv",
+      "data_rows": 5,
+      "sha256": "49e15f7e972a86c8ce3f7bcdf87820bb999e421acf38a31e6ed942afa2ab7616",
+      "purpose": "Ground-truth synthetic indicators for exact-match hash table lookups (url_exact and domain_exact in reserved .test namespace)."
+    },
+    {
+      "filename": "reference_domains.csv",
+      "data_rows": 10,
+      "sha256": "a68e4713912852428438e8b8106b82c1c596b9a90378ab6ca2730ad6d62b928c",
+      "purpose": "Fictional brand reference domains (.test) for evaluating restricted Damerau–Levenshtein (OSA) string distance calculations."
+    },
+    {
+      "filename": "trie_vocabulary.csv",
+      "data_rows": 38,
+      "sha256": "0a1f2416e9ba359f0c58bb261751995041d1b96fed340b3b26bf44455334b520",
+      "purpose": "Keyword token dictionary categorized across 5 Trie enums (brand_name, credential_action, urgency_keyword, security_token, generic)."
+    }
+  ],
+  "known_limitations": [
+    "Synthetic test fixtures are strictly deterministic software test cases designed to exercise C++ engine algorithmic code paths and Python subprocess bridge contracts.",
+    "Fixtures use exclusively RFC 2606 and RFC 6761 reserved top-level domains (.test, .invalid, .example, .localhost) and fictional brand names.",
+    "These datasets do NOT represent live malicious infrastructure, real-world threat intelligence, or verified benign destinations.",
+    "Passing test execution against these fixtures does NOT measure real-world phishing detection accuracy, precision, recall, or operational performance.",
+    "No external third-party threat feeds or commercial reputation datasets are included or queried."
+  ]
+}

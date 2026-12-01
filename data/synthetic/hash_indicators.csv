@@ -1,0 +1,6 @@
+indicator_id,indicator_type,indicator_value,dataset_category,notes
+hash-001,url_exact,https://bad-indicator.test/auth/login.html,known_phishing,Synthetic exact-match phishing URL fixture
+hash-002,domain_exact,phishing-domain.test,known_phishing,Synthetic exact-match phishing domain fixture
+hash-003,domain_exact,auth.internal-service.test,known_benign,Synthetic exact-match benign infrastructure domain fixture (algorithmic indicator only; not proof of safety)
+hash-004,url_exact,https://phish-secure.nexuscloud.test/verify,known_phishing,Secondary synthetic exact-match phishing URL fixture
+hash-005,domain_exact,cdn.internal-service.test,known_benign,Secondary synthetic exact-match benign static endpoint fixture (algorithmic indicator only; not proof of safety)
